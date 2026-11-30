@@ -88,7 +88,8 @@ Grafana предложит сменить пароль. Дальше откро�
 MCP платформы и MCP Grafana относятся ко второму типу и по умолчанию
 выключены. Их включают ключи `./run_one_app.sh --mcp-peresvet true` и
 `--mcp-grafana true`. Адреса: `https://<хост>/mcp/peresvet` и
-`https://<хост>/mcp/grafana`. Распознавание видео в стандартную поставку
+`https://<хост>/mcp/grafana`. Проверка: `https://<хост>/mcp/peresvet/health`
+и `https://<хост>/mcp/grafana/health`. Распознавание видео в стандартную поставку
 не входит. Обе процедуры — в
 [установке](https://mp-co-ru.github.io/peresvet/installation.html),
 раздел «Дополнительные сервисы».

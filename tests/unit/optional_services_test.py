@@ -63,6 +63,11 @@ def test_docs_describe_both_optional_launch_procedures():
     assert "peresvet-product-*.tar.gz" in installation
     assert "https://<хост>/mcp/peresvet" in readme
     assert "https://<хост>/mcp/peresvet" in mcp
+    assert "https://<хост>/mcp/grafana/health" in mcp
+    assert "https://<хост>/mcp/grafana/health" in installation
+    grafana_route = _text("config/nginx/mcp/mcp-grafana.conf")
+    assert "location = /mcp/grafana/health" in grafana_route
+    assert "proxy_pass http://$mcp_grafana:8000/healthz;" in grafana_route
     assert "https://grafana.com/docs/grafana/latest/administration/service-accounts/" in mcp
     assert ":ref:`optional-via-nginx`" in mcp
     secrets = _text("docker/compose/.cont_one_app.secrets.env.example")
