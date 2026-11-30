@@ -14,8 +14,10 @@ MCP (Model Context Protocol) позволяет ИИ-агентам — Cursor, 
 
 Оба сервера доступны через nginx:
 
-* ``https://<хост>/mcp/peresvet`` — MCP платформы;
-* ``https://<хост>/mcp/grafana`` — MCP Grafana.
+* ``https://<хост>/mcp/peresvet`` — MCP платформы, проверка —
+  ``https://<хост>/mcp/peresvet/health``;
+* ``https://<хост>/mcp/grafana`` — MCP Grafana, проверка —
+  ``https://<хост>/mcp/grafana/health``.
 
 Своих портов на сервере у них нет: внутри сети ``peresvet`` они слушают
 порт ``8000``, а снаружи доступны только через nginx. Транспорт по умолчанию —
@@ -38,7 +40,10 @@ Streamable HTTP.
 и ``run_one_app_ssl_letsencrypt.sh``.
 
 Проверка MCP платформы: запрос ``GET https://<хост>/mcp/peresvet/health``
-должен вернуть ``OK``.
+должен вернуть ``OK``. Проверка MCP Grafana: запрос
+``GET https://<хост>/mcp/grafana/health`` должен вернуть ``ok``.
+Сам адрес ``/mcp/grafana`` в браузере отвечает ошибкой сессии MCP:
+это рабочий сервер, а не проверка здоровья.
 
 MCP Grafana для большинства операций нужен токен сервисного аккаунта
 Grafana. Выпустите его в Grafana (Administration → Users and access →
