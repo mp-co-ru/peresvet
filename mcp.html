@@ -6,7 +6,7 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MCP-сервер платформы &mdash; документация МПК-Пересвет v0.30.1</title>
+  <title>MCP-сервер платформы &mdash; документация МПК-Пересвет v0.30.2</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
       <link rel="stylesheet" type="text/css" href="_static/sphinxcontrib-httpexample.css" />
@@ -16,7 +16,7 @@
     <link rel="shortcut icon" href="_static/peresvet_middle.png"/>
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=c6be7217"></script>
+      <script src="_static/documentation_options.js?v=f146f87d"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
       <script src="_static/sphinxcontrib-httpexample.js"></script>
@@ -37,7 +37,7 @@
     
       <img src="_static/logo.png" class="logo" alt="Логотип"/>
   </a>
-  <div class="prs-version">v0.30.1</div>
+  <div class="prs-version">v0.30.2</div>
 <div role="search">
   <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
     <input type="text" name="q" placeholder="Поиск в документации" aria-label="Поиск в документации" />
@@ -122,8 +122,10 @@
 с экранами и источниками данных Grafana.</p>
 <p>Оба сервера доступны через nginx:</p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">https://&lt;хост&gt;/mcp/peresvet</span></code> — MCP платформы;</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">https://&lt;хост&gt;/mcp/grafana</span></code> — MCP Grafana.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">https://&lt;хост&gt;/mcp/peresvet</span></code> — MCP платформы, проверка —
+<code class="docutils literal notranslate"><span class="pre">https://&lt;хост&gt;/mcp/peresvet/health</span></code>;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">https://&lt;хост&gt;/mcp/grafana</span></code> — MCP Grafana, проверка —
+<code class="docutils literal notranslate"><span class="pre">https://&lt;хост&gt;/mcp/grafana/health</span></code>.</p></li>
 </ul>
 <p>Своих портов на сервере у них нет: внутри сети <code class="docutils literal notranslate"><span class="pre">peresvet</span></code> они слушают
 порт <code class="docutils literal notranslate"><span class="pre">8000</span></code>, а снаружи доступны только через nginx. Транспорт по умолчанию —
@@ -141,7 +143,10 @@ Streamable HTTP.</p>
 Те же ключи понимают <code class="docutils literal notranslate"><span class="pre">run_one_app_dev.sh</span></code>, <code class="docutils literal notranslate"><span class="pre">run_one_app_dev_no_build.sh</span></code>
 и <code class="docutils literal notranslate"><span class="pre">run_one_app_ssl_letsencrypt.sh</span></code>.</p>
 <p>Проверка MCP платформы: запрос <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">https://&lt;хост&gt;/mcp/peresvet/health</span></code>
-должен вернуть <code class="docutils literal notranslate"><span class="pre">OK</span></code>.</p>
+должен вернуть <code class="docutils literal notranslate"><span class="pre">OK</span></code>. Проверка MCP Grafana: запрос
+<code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">https://&lt;хост&gt;/mcp/grafana/health</span></code> должен вернуть <code class="docutils literal notranslate"><span class="pre">ok</span></code>.
+Сам адрес <code class="docutils literal notranslate"><span class="pre">/mcp/grafana</span></code> в браузере отвечает ошибкой сессии MCP:
+это рабочий сервер, а не проверка здоровья.</p>
 <p>MCP Grafana для большинства операций нужен токен сервисного аккаунта
 Grafana. Выпустите его в Grafana (Administration → Users and access →
 Service accounts → Add service account token, см.
