@@ -228,6 +228,7 @@ required_pathspecs=(
     "docker/docker-files/nginx/Dockerfile.nginx.ssl"
     "docker/docker-files/nginx/Dockerfile.nginx.ssl_letsencrypt"
     "docker/docker-files/nginx/Dockerfile.nginx.ssl_letsencrypt_generate_certificates"
+    "docker/docker-files/rabbitmq/Dockerfile"
     "docker/docker-files/rabbitmq/definitions.json"
     "docker/docker-files/rabbitmq/enabled_plugins"
     "docker/docker-files/rabbitmq/rabbitmq.conf"
