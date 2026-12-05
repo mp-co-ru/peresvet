@@ -202,8 +202,9 @@ def test_tag_data_block_is_independent_of_storage():
     assert data[0] < block[0] < block[1] < data[1]
     assert not (storage[0] <= block[0] < block[1] <= storage[1])
     assert 'id="prs-storage-v2-host"' in html[storage[0]:storage[1]]
-    assert 'id="prs-alert-history"' in html[_div_span(html, "prs-tab-pane-storage")[0]:_div_span(html, "prs-tab-pane-storage")[1]]
-    assert 'r("prs-tab-li-data","prsTag"===e)' in javascript
+    assert 'id="prs-alert-history"' not in html[storage[0]:storage[1]]
+    assert 'r("prs-tab-li-data","prsTag"===e||"prsAlert"===e)' in javascript
+    assert 'r("div-tagData","prsTag"===e)' in javascript
     assert (
         '["#prs-tab-pane-props","#prs-tab-pane-data","#prs-tab-pane-storage","#prs-tab-pane-connector"]'
         in javascript
@@ -211,7 +212,29 @@ def test_tag_data_block_is_independent_of_storage():
     ge = javascript[javascript.index("function ge()"):javascript.index("function he(")]
     assert "select-prsTagLinkedStorage" not in ge
     assert 'e.classList.remove("d-none")' in ge
+    assert '"prsTag"!==node.getAttribute("objectClass")' in ge
+    assert 'return void e.classList.add("d-none")' in ge
     assert "prsSyncVideoTagDataChrome" in ge
+    alert_hidden = javascript.split('prsAlert:{visible:["div-alertConfig"],hidden:[', 1)[1].split("]}", 1)[0]
+    assert alert_hidden.endswith('"div-catalogInstance","div-tagData"')
+
+
+def test_alert_data_block_is_its_own_tab():
+    _, html, _, javascript = _dashboard_parts()
+    data = _div_span(html, "prs-tab-pane-data")
+    block = _div_span(html, "prs-alert-history")
+    tag = _div_span(html, "div-tagData")
+    storage = _div_span(html, "prs-tab-pane-storage")
+    assert data[0] < block[0] < block[1] <= data[1]
+    assert not (tag[0] <= block[0] < block[1] <= tag[1])
+    assert not (storage[0] <= block[0] < block[1] <= storage[1])
+    assert 'id="div-tagData"' in html[data[0]:data[1]]
+    assert 'id="prs-tab-li-data"' in html
+    assert ">Данные</button>" in html[html.index('id="prs-tab-trigger-data"') - 20 : html.index('id="prs-tab-trigger-data"') + 400]
+    assert (
+        ':"prsMethod"===e?["#prs-tab-pane-props","#prs-tab-pane-parameters"]:'
+        '["#prs-tab-pane-props","#prs-tab-pane-data","#prs-tab-pane-storage"]'
+    ) in javascript
 
 
 def test_tag_read_request_preserves_method_param_flag_layout():

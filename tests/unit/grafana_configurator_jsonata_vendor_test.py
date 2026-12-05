@@ -10,7 +10,7 @@ DASHBOARD_PATH = ROOT / "src/grafana/configurator/Configurator.json"
 VENDOR_PATH = ROOT / "config/grafana/vendor/jsonata-2.0.6.min.js"
 LICENSE_PATH = ROOT / "config/grafana/vendor/jsonata-2.0.6.LICENSE"
 DOCKERFILE_PATH = ROOT / "docker/docker-files/grafana/Dockerfile.grafana"
-VENDOR_SHA256 = "3616231ac3b165ea2b3e0840c94bbc0bf86b4c73202b644576693fd74dfbd762"
+VENDOR_SHA256 = "32b63cefd289b2b47547b0c93e17a4822a18172a553d90108262560dc3d67b46"
 LOCAL_URL = "/grafana/public/vendor/jsonata-2.0.6.min.js"
 
 

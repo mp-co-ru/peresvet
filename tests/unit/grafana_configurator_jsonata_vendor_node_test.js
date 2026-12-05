@@ -14,11 +14,18 @@ if (javascript.includes("cdn.jsdelivr.net") || javascript.includes("import(")) {
 const loaderSrc = javascript.slice(start, end);
 
 function installLoader() {
+  const define = function () {
+    throw new Error("JSONata took the AMD branch");
+  };
+  define.amd = {};
   const sandbox = {
     Promise,
     Error,
     appendCount: 0,
     lastScript: null,
+    define,
+    module: {exports: {}},
+    exports: {},
   };
   sandbox.window = sandbox;
   sandbox.document = {
