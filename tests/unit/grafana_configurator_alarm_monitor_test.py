@@ -126,7 +126,9 @@ def test_alarm_monitor_is_a_separate_tree_mark_and_uses_the_alarms_api():
     assert "prsServicesIconSvg" not in javascript
     assert "prs-services-root-icon" not in css
     assert '<rect x="2.35" y="3.2" width="11.3" height="9.6" rx="1.6"' in javascript
-    assert "#tree .list-group-item[role=treeitem]>.item-icon.fa-solid,#services-tree .list-group-item[role=treeitem]>.item-icon.fa-solid{overflow:visible;color:var(--prs-primary,#2c707f)!important}" in css
+    assert "#tree .list-group-item[role=treeitem]>.item-icon.fa-solid{overflow:visible}" in css
+    assert "#services-tree .list-group-item[role=treeitem]>.item-icon.fa-solid{overflow:visible;color:var(--prs-primary,#2c707f)!important}" in css
+    assert "#tree .list-group-item[role=treeitem]>.item-icon.fa-solid,#services-tree" not in css
     assert ".fa-solid.fa-server{--prs-icon:url('data:image/svg+xml," in css
     assert "x%3D%222.35%22%20y%3D%223.2%22" in css
     assert "y%3D%221.55%22" not in css
