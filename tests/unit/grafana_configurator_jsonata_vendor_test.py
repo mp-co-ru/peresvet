@@ -34,6 +34,11 @@ def test_configurator_loads_jsonata_from_grafana_static():
         "COPY config/grafana/vendor/jsonata-2.0.6.min.js "
         "/usr/share/grafana/public/vendor/jsonata-2.0.6.min.js"
     ) in dockerfile
+    for packaging in (
+        ROOT / "packaging/build_product_distribution.sh",
+        ROOT / "packaging/build_dev_distribution.sh",
+    ):
+        assert "config/grafana/vendor" in packaging.read_text(encoding="utf-8")
 
 
 def test_local_jsonata_loader_evaluates_without_network():
