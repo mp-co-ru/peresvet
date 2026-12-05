@@ -6,7 +6,7 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Конфигуратор модели &mdash; документация МПК-Пересвет v0.30.2</title>
+  <title>Конфигуратор модели &mdash; документация МПК-Пересвет v0.30.3</title>
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
       <link rel="stylesheet" type="text/css" href="../_static/sphinxcontrib-httpexample.css" />
@@ -16,7 +16,7 @@
     <link rel="shortcut icon" href="../_static/peresvet_middle.png"/>
       <script src="../_static/jquery.js?v=5d32c60e"></script>
       <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="../_static/documentation_options.js?v=f146f87d"></script>
+      <script src="../_static/documentation_options.js?v=553e7c64"></script>
       <script src="../_static/doctools.js?v=fd6eb6e6"></script>
       <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
       <script src="../_static/sphinxcontrib-httpexample.js"></script>
@@ -37,7 +37,7 @@
     
       <img src="../_static/logo.png" class="logo" alt="Логотип"/>
   </a>
-  <div class="prs-version">v0.30.2</div>
+  <div class="prs-version">v0.30.3</div>
 <div role="search">
   <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
     <input type="text" name="q" placeholder="Поиск в документации" aria-label="Поиск в документации" />
@@ -85,7 +85,7 @@
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#configurator-alarms">Тревоги</a><ul>
-<li class="toctree-l3"><a class="reference internal" href="#id21">Кружок в дереве</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#id21">Кружки в дереве</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#id22">Список тревог</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#id23">Данные тревоги</a></li>
 </ul>
@@ -292,8 +292,12 @@
 соединение с ней.</p></td>
 </tr>
 <tr class="row-odd"><td><p>Пульсирующий красный кружок</p></td>
-<td><p>В узле или ниже по ветке есть тревога, требующая внимания: активная
-или пропавшая, но не квитированная (см. <a class="reference internal" href="#id20">Тревоги</a>).</p></td>
+<td><p>В узле или ниже по ветке есть активная тревога, квитированная
+или нет (см. <a class="reference internal" href="#id20">Тревоги</a>).</p></td>
+</tr>
+<tr class="row-even"><td><p>Пульсирующий жёлтый кружок</p></td>
+<td><p>В узле или ниже по ветке есть пропавшая, но не квитированная
+тревога (см. <a class="reference internal" href="#id20">Тревоги</a>).</p></td>
 </tr>
 </tbody>
 </table>
@@ -488,14 +492,15 @@ JSON и отменяют правки в поле.</p>
 <section id="id11">
 <h2>Тег: данные, хранилище и коннектор<a class="headerlink" href="#id11" title="Ссылка на этот заголовок"></a></h2>
 <p>У тега справа есть вкладки <strong>Данные</strong>, <strong>Хранилище</strong> и <strong>Коннектор</strong>,
-у тревоги — только <strong>Хранилище</strong>.</p>
+у тревоги — <strong>Данные</strong> и <strong>Хранилище</strong>.</p>
 <section id="id12">
 <h3>Вкладка «Данные»<a class="headerlink" href="#id12" title="Ссылка на этот заголовок"></a></h3>
 <p>Блок «Данные тега» читает и пишет значения тега прямо из конфигуратора.
 Вкладка есть у каждого тега: значения могут приходить из хранилища
 или из метода чтения, привязка к хранилищу для этого блока не нужна.
 У тега «Видеопоток» здесь же открывается просмотр камеры
-(<a class="reference internal" href="../video.html#video-cameras"><span class="std std-ref">Подключение видеокамер</span></a>).</p>
+(<a class="reference internal" href="../video.html#video-cameras"><span class="std std-ref">Подключение видеокамер</span></a>). У тревоги на этой вкладке лежит блок
+«Данные тревоги»: чтение эпизодов, без записи (см. <a class="reference internal" href="#id20">Тревоги</a>).</p>
 </section>
 <section id="id13">
 <h3>Вкладка «Хранилище»<a class="headerlink" href="#id13" title="Ссылка на этот заголовок"></a></h3>
@@ -507,7 +512,6 @@ JSON и отменяют правки в поле.</p>
 <p>При отвязке PostgreSQL удаляет таблицу с историей. Смена хранилища
 историю не переносит: в прежнем хранилище она пропадает.</p>
 </div>
-<p>У тревоги на этой вкладке лежит блок «Данные тревоги» (см. <a class="reference internal" href="#id20">Тревоги</a>).</p>
 <p>Тег «Видеопоток» привязывают к коннектору-камере и к хранилищу видео,
 а не к хранилищу истории.</p>
 </section>
@@ -665,13 +669,13 @@ JSON и отменяют правки в поле.</p>
 <p>Тревогу создают в меню тега, её свойства описаны в разделе
 <a class="reference internal" href="../alerts_guide.html#alerts-guide"><span class="std std-ref">Тревоги</span></a>.</p>
 <section id="id21">
-<h3>Кружок в дереве<a class="headerlink" href="#id21" title="Ссылка на этот заголовок"></a></h3>
+<h3>Кружки в дереве<a class="headerlink" href="#id21" title="Ссылка на этот заголовок"></a></h3>
 <p>Пульсирующий красный кружок означает, что в узле или ниже по ветке есть
-тревога, требующая внимания: активная (квитированная или нет) или
-пропавшая, но не квитированная. У самой тревоги кружок стоит после её
-значка, у родителей — справа в строке. Когда таких тревог не остаётся,
-кружок исчезает. Конфигуратор обновляет кружки примерно раз в пять
-секунд.</p>
+активная тревога — квитированная или нет. Пульсирующий жёлтый кружок
+означает пропавшую, но ещё не квитированную тревогу. Оба кружка могут
+стоять рядом. У самой тревоги кружок стоит после её значка, у родителей —
+справа в строке. Когда тревог такого вида не остаётся, кружок исчезает.
+Конфигуратор обновляет кружки примерно раз в пять секунд.</p>
 </section>
 <section id="id22">
 <h3>Список тревог<a class="headerlink" href="#id22" title="Ссылка на этот заголовок"></a></h3>
@@ -699,7 +703,7 @@ JSON и отменяют правки в поле.</p>
 </section>
 <section id="id23">
 <h3>Данные тревоги<a class="headerlink" href="#id23" title="Ссылка на этот заголовок"></a></h3>
-<p>На вкладке <strong>Хранилище</strong> тревоги лежит блок «Данные тревоги». Он устроен
+<p>На вкладке <strong>Данные</strong> тревоги лежит блок «Данные тревоги». Он устроен
 так же, как блок «Данные тега», но читает эпизоды этой тревоги запросом
 <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/v1/alarms/</span></code> с ключами <code class="docutils literal notranslate"><span class="pre">format</span></code>, <code class="docutils literal notranslate"><span class="pre">fired</span></code>, <code class="docutils literal notranslate"><span class="pre">start</span></code>, <code class="docutils literal notranslate"><span class="pre">finish</span></code>,
 <code class="docutils literal notranslate"><span class="pre">count</span></code> и выводит таблицу из трёх меток эпизода.</p>
