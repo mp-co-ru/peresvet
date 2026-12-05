@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -268,6 +269,238 @@ def test_tag_icon_color_follows_child_method_kind():
     assert 'prsOwnMarks.push({kind:"nods",title:"Нет привязки к коннектору и нет дочернего метода — данные не поступают"})' in javascript
     assert "prs-tag-tree-unlinked .prs-tree-label::before" not in css
     assert 'e.insertBefore(i,menu||c||a)' in javascript
+
+
+def _css_declarations(css):
+    rules = []
+    index = 0
+    size = len(css)
+    while index < size:
+        while index < size and css[index].isspace():
+            index += 1
+        start = index
+        quote = None
+        depth = 0
+        body_at = None
+        while index < size:
+            char = css[index]
+            if quote:
+                if char == "\\" and index + 1 < size:
+                    index += 2
+                    continue
+                if char == quote:
+                    quote = None
+                index += 1
+                continue
+            if char in "\"'":
+                quote = char
+                index += 1
+                continue
+            if char == "{":
+                if depth == 0:
+                    body_at = index
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    index += 1
+                    rules.append((css[start:body_at].strip(), css[body_at + 1:index - 1]))
+                    break
+            index += 1
+        else:
+            break
+    return rules
+
+
+def _selector_list(selector):
+    parts = []
+    buf = []
+    quote = None
+    depth = 0
+    for char in selector:
+        if quote:
+            buf.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            buf.append(char)
+            continue
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            depth = max(0, depth - 1)
+        if char == "," and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(char)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _compounds(selector):
+    compounds = []
+    buf = []
+    combinator = None
+    quote = None
+    depth = 0
+    pending = None
+
+    def flush():
+        nonlocal buf, combinator
+        text = "".join(buf).strip()
+        if text:
+            compounds.append((combinator, text))
+            combinator = None
+        buf = []
+
+    for char in selector:
+        if quote:
+            buf.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            buf.append(char)
+            continue
+        if char in "([":
+            depth += 1
+            buf.append(char)
+            continue
+        if char in ")]":
+            depth = max(0, depth - 1)
+            buf.append(char)
+            continue
+        if depth == 0 and char in " >+~":
+            flush()
+            if char != " ":
+                pending = char
+            elif pending is None and compounds:
+                pending = " "
+            combinator = pending
+            pending = None
+            continue
+        buf.append(char)
+    flush()
+    return compounds
+
+
+def _match_compound(compound, element):
+    tokens = list(re.finditer(r":not\([^()]*\)|#[\w-]+|\.[\w-]+|\[[^\]]+\]|:[\w-]+|[\w-]+", compound))
+    if not tokens:
+        return False
+    for found in tokens:
+        token = found.group(0)
+        if token.startswith(":not("):
+            if _match_compound(token[5:-1], element):
+                return False
+        elif token.startswith("#"):
+            if element["id"] != token[1:]:
+                return False
+        elif token.startswith("."):
+            if token[1:] not in element["classes"]:
+                return False
+        elif token.startswith("["):
+            body = token[1:-1]
+            if "=" in body:
+                name, value = body.split("=", 1)
+                value = value.strip().strip("\"'")
+                if element["attrs"].get(name.strip()) != value:
+                    return False
+            elif body.strip() not in element["attrs"]:
+                return False
+        elif token.startswith(":"):
+            return False
+        elif element["tag"] != token:
+            return False
+    return True
+
+
+def _selector_matches(selector, element, ancestors):
+    compounds = _compounds(selector)
+    if not compounds or not _match_compound(compounds[-1][1], element):
+        return False
+    cursor = 0
+    for combinator, compound in reversed(compounds[:-1]):
+        rest = ancestors[cursor:]
+        if combinator == ">":
+            if not rest or not _match_compound(compound, rest[0]):
+                return False
+            cursor += 1
+            continue
+        found = False
+        for offset, ancestor in enumerate(rest):
+            if _match_compound(compound, ancestor):
+                cursor += offset + 1
+                found = True
+                break
+        if not found:
+            return False
+    return True
+
+
+def _specificity(selector):
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", "", selector)
+    text = re.sub(r":not\(([^()]*)\)", r" \1 ", text)
+    ids = len(re.findall(r"#[\w-]+", text))
+    classes = len(re.findall(r"\.[\w-]+", text)) + len(re.findall(r"\[[^\]]+\]", text))
+    text = re.sub(r"#[\w-]+|\.[\w-]+|\[[^\]]+\]|:[-\w]+(?:\([^)]*\))?", " ", text)
+    elements = len(re.findall(r"[-\w]+", text))
+    return (ids, classes, elements)
+
+
+def _winning_icon_color(css, element, ancestors):
+    winner = None
+    for order, (selector, body) in enumerate(_css_declarations(css)):
+        match = re.search(r"(?:^|[{;])\s*color\s*:\s*([^;}]+)", body)
+        if not match:
+            continue
+        value = match.group(1).strip()
+        important = value.endswith("!important")
+        if important:
+            value = value[: -len("!important")].strip()
+        rank = (important, None, order)
+        for one in _selector_list(selector):
+            if not _selector_matches(one, element, ancestors):
+                continue
+            candidate = (important, _specificity(one), order, value)
+            if winner is None or candidate[:3] >= winner[:3]:
+                winner = candidate
+    assert winner is not None, "icon color rule did not match"
+    return winner[3]
+
+
+def test_condition_icon_colors_win_over_the_shared_primary_color():
+    css, _javascript = _parts()
+
+    assert "#tree .list-group-item[role=treeitem]>.item-icon.fa-solid{overflow:visible}" in css
+    assert ">.item-icon.fa-solid{overflow:visible;color:var(--prs-primary,#2c707f)!important}" not in css.split("#services-tree")[0]
+    tree = {"tag": "div", "id": "tree", "classes": {"bstreeview"}, "attrs": {}}
+    icon = {"tag": "i", "id": None, "classes": {"item-icon", "fa-solid", "fa-tag"}, "attrs": {}}
+
+    def row(classes):
+        return {"tag": "div", "id": None, "classes": set(classes), "attrs": {"role": "treeitem"}}
+
+    cases = {
+        ("list-group-item", "prsTag", "prs-tag-method-plain"): "#0e9f4a",
+        ("list-group-item", "prsTag", "prs-tag-method-calc"): "#e06a00",
+        ("list-group-item", "prsTag", "prs-tag-method-virt"): "#9b2fd0",
+        ("list-group-item", "prsTag", "prs-tag-method-write"): "#0b7285",
+        ("list-group-item", "prsTag", "prs-tag-method-conflict"): "#e03131",
+        ("list-group-item", "prsAlert", "prs-alert-tree-unlinked"): "var(--ioterra-rust,#a34a28)",
+        ("list-group-item", "prsAlert", "prs-alert-tree-linked"): "var(--ioterra-teal,#2c707f)",
+        ("list-group-item",): "var(--prs-primary,#2c707f)",
+    }
+    for classes, color in cases.items():
+        assert _winning_icon_color(css, icon, [row(classes), tree]) == color
+
+    services = {"tag": "div", "id": "services-tree", "classes": set(), "attrs": {}}
+    assert _winning_icon_color(css, icon, [row(("list-group-item",)), services]) == "var(--prs-primary,#2c707f)"
 
 
 def test_empty_tag_parameter_is_tied_to_its_method_by_dn():
