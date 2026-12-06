@@ -6,7 +6,7 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MCP-сервер платформы &mdash; документация МПК-Пересвет v0.30.3</title>
+  <title>MCP-сервер платформы &mdash; документация МПК-Пересвет v0.30.4</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
       <link rel="stylesheet" type="text/css" href="_static/sphinxcontrib-httpexample.css" />
@@ -16,7 +16,7 @@
     <link rel="shortcut icon" href="_static/peresvet_middle.png"/>
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=553e7c64"></script>
+      <script src="_static/documentation_options.js?v=9eb7eca9"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
       <script src="_static/sphinxcontrib-httpexample.js"></script>
@@ -37,7 +37,7 @@
     
       <img src="_static/logo.png" class="logo" alt="Логотип"/>
   </a>
-  <div class="prs-version">v0.30.3</div>
+  <div class="prs-version">v0.30.4</div>
 <div role="search">
   <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
     <input type="text" name="q" placeholder="Поиск в документации" aria-label="Поиск в документации" />
@@ -212,11 +212,20 @@ Service accounts → Add service account token, см.
 <code class="docutils literal notranslate"><span class="pre">peresvet_object_create</span></code> — объекты;</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">peresvet_tags_list</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_tags_tree</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_tag_create</span></code> —
 теги;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">peresvet_tags_link_datastorage</span></code> — привязать список тегов к хранилищу
+одним запросом. Без <code class="docutils literal notranslate"><span class="pre">data_storage_id</span></code> берётся хранилище с
+<code class="docutils literal notranslate"><span class="pre">prsDefault=true</span></code>. Уже привязанные теги пропускаются;</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">peresvet_object_get_child_id</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_tag_get_child_id</span></code> —
 найти идентификатор дочернего объекта или тега по имени;</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">peresvet_apply_hierarchy</span></code> — создать дерево объектов и тегов за один
-вызов, не создавая дубликатов.</p></li>
+вызов, не создавая дубликатов. <code class="docutils literal notranslate"><span class="pre">link_to_default_storage</span></code> по умолчанию
+включён: все теги привязываются к хранилищу по умолчанию.</p></li>
 </ul>
+<p>Создание тега не пишет историю: её даёт привязка к хранилищу.
+Значимое отклонение — параметр <code class="docutils literal notranslate"><span class="pre">max_line_dev</span></code>, атрибут
+<code class="docutils literal notranslate"><span class="pre">prsMaxLineDev</span></code>. Атрибута <code class="docutils literal notranslate"><span class="pre">prsDeviation</span></code> нет: неизвестное поле
+платформа отбрасывает, и отклонение не сохраняется. Дерево объектов
+любой глубины вместе с тегами создаётся одним <code class="docutils literal notranslate"><span class="pre">peresvet_apply_hierarchy</span></code>.</p>
 <p>Родителем (<code class="docutils literal notranslate"><span class="pre">parent_id</span></code>, <code class="docutils literal notranslate"><span class="pre">root_parent_id</span></code>) может быть и пользовательская
 папка.</p>
 <p><strong>Папки</strong></p>
@@ -228,10 +237,20 @@ Service accounts → Add service account token, см.
 </ul>
 <p><strong>Универсальный доступ</strong></p>
 <ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">peresvet_node_read</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_node_update</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_node_move</span></code>,
+<code class="docutils literal notranslate"><span class="pre">peresvet_node_copy</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_node_delete</span></code> — чтение, изменение,
+перенос, копирование и удаление узла вместе с поддеревом.
+Перенос — смена родителя (<code class="docutils literal notranslate"><span class="pre">parentId</span></code>): UUID или короткое имя корня
+ветки, то есть <code class="docutils literal notranslate"><span class="pre">cn</span></code> узла прямо под <code class="docutils literal notranslate"><span class="pre">cn=prs</span></code>. Набор корней задают
+подключённые сервисы. Копируются объекты, теги, тревоги, методы и коннекторы;</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">peresvet_crud_read</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_crud_create</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_crud_update</span></code>,
-<code class="docutils literal notranslate"><span class="pre">peresvet_crud_delete</span></code> — CRUD для <code class="docutils literal notranslate"><span class="pre">objects</span></code>, <code class="docutils literal notranslate"><span class="pre">tags</span></code>, <code class="docutils literal notranslate"><span class="pre">alerts</span></code>,
-<code class="docutils literal notranslate"><span class="pre">methods</span></code>, <code class="docutils literal notranslate"><span class="pre">connectors</span></code>, <code class="docutils literal notranslate"><span class="pre">schedules</span></code>, <code class="docutils literal notranslate"><span class="pre">dataStorages</span></code>.</p></li>
+<code class="docutils literal notranslate"><span class="pre">peresvet_crud_delete</span></code> — те же операции сырым телом запроса. Для обычной
+работы с иерархией лучше команды <code class="docutils literal notranslate"><span class="pre">peresvet_node_*</span></code>.</p></li>
 </ul>
+<p>Вложенные объекты — поле <code class="docutils literal notranslate"><span class="pre">children</span></code>, теги этого объекта — поле <code class="docutils literal notranslate"><span class="pre">tags</span></code>.
+Глубина не ограничена, теги допустимы на любом уровне.
+Тип тега — <code class="docutils literal notranslate"><span class="pre">value_type_code</span></code> (<code class="docutils literal notranslate"><span class="pre">0</span></code> целое, <code class="docutils literal notranslate"><span class="pre">1</span></code> вещественное),
+единицы — <code class="docutils literal notranslate"><span class="pre">measure_units</span></code>, значимое отклонение — <code class="docutils literal notranslate"><span class="pre">max_line_dev</span></code>.</p>
 <p><strong>Копирование</strong></p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">peresvet_object_copy</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_tag_copy</span></code>, <code class="docutils literal notranslate"><span class="pre">peresvet_alert_copy</span></code>,
