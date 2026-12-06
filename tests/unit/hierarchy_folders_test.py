@@ -14,7 +14,11 @@ from types import SimpleNamespace
 import ldap
 
 from src.common.hierarchy import CN_SCOPE_ONELEVEL, Hierarchy
-from src.common.hierarchy_folders import folder_ldap_attributes, node_class_from_object_classes
+from src.common.hierarchy_folders import (
+    folder_ldap_attributes,
+    node_class_from_object_classes,
+    resolve_folder_parent_id,
+)
 from src.common.model_crud_svc import ModelCRUDSvc
 from src.services.alerts.model_crud.alerts_model_crud_settings import AlertsModelCRUDSettings
 from src.services.connectors.model_crud.connectors_model_crud_settings import ConnectorsModelCRUDSettings
@@ -190,6 +194,23 @@ def _classes_text(value):
     if isinstance(value, list):
         return ",".join(value)
     return str(value)
+
+
+def test_parent_root_name_is_resolved_without_a_service_catalog():
+    mem = _tree()
+    mem.put("reports", "prs", "prsModelNode", "reports")
+    found, err = asyncio.run(resolve_folder_parent_id(mem, "reports"))
+    assert err is None
+    assert found == "reports"
+    kept, kept_err = asyncio.run(resolve_folder_parent_id(mem, "obj-1"))
+    assert kept_err is None
+    assert kept == "obj-1"
+
+    svc = _svc(mem)
+    svc._config.hierarchy["node_id"] = "reports"
+    result = asyncio.run(svc._update({"id": "obj-1", "parentId": "reports"}))
+    assert result == {}
+    assert mem.nodes["obj-1"]["parent"] == "reports"
 
 
 def test_openldap_object_class_order_reports_prs_folder():

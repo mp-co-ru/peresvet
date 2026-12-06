@@ -133,7 +133,9 @@ def test_mcp_tools_call_http_layer():
             await _unwrap(mcp_server.peresvet_connector_update)(connector_id="c1")
             await _unwrap(mcp_server.peresvet_connector_copy)(source_id="c1")
             await _unwrap(mcp_server.peresvet_apply_hierarchy)(
-                root_parent_id="p", tree=[{"cn": "obj", "tags": [{"cn": "t"}]}]
+                root_parent_id="p",
+                tree=[{"cn": "obj", "tags": [{"cn": "t"}]}],
+                link_to_default_storage=False,
             )
             await _unwrap(mcp_server.peresvet_connector_services)()
             await _unwrap(mcp_server.peresvet_connector_service_log_tail)(services=["methods_app"], limit=10)
@@ -217,3 +219,340 @@ def test_mcp_tools_call_http_layer():
     log_tail = next(item for item in captured if item[1] == "/v1/connectors_app/service_log_tail" and item[0] == "GET")
     assert ("service", "methods_app") in log_tail[2]
     assert ("limit", "10") in log_tail[2]
+    plain_tag = next(
+        item for item in captured
+        if item[0] == "POST" and item[1] == "/v1/tags/" and item[3] and item[3].get("attributes", {}).get("cn") == "t"
+    )
+    assert plain_tag[3]["attributes"]["prsValueTypeCode"] == 1
+    assert "prsMaxLineDev" not in plain_tag[3]["attributes"]
+    assert not any(item[1] == "/v1/dataStorages/" for item in captured)
+
+
+def test_tag_create_writes_deviation_and_links_default_storage_once():
+    captured = []
+    ids = {"n": 0}
+
+    async def fake_request(method, path, *, params=None, json_body=None):
+        captured.append((method, path, params, json_body))
+        if method == "GET" and path == "/v1/dataStorages/":
+            asked = None
+            if params:
+                asked = next((value for key, value in params if key == "id"), None)
+            if asked == "ds-1":
+                return {"ok": True, "status": 200, "data": {"data": [{
+                    "id": "ds-1",
+                    "linkedTags": [{"tagId": "keep"}],
+                }]}}
+            if asked == "ds-default":
+                return {"ok": True, "status": 200, "data": {"data": [{
+                    "id": "ds-default",
+                    "linkedTags": [{"tagId": "keep"}],
+                }]}}
+            return {"ok": True, "status": 200, "data": {"data": [{
+                "id": "ds-default",
+                "attributes": {"cn": ["psql"], "prsDefault": ["TRUE"]},
+            }]}}
+        if method == "GET" and path == "/v1/objects/":
+            return {"ok": True, "status": 200, "data": {"data": []}}
+        if method == "GET" and path == "/v1/tags/":
+            filt = ""
+            if params:
+                filt = next((value for key, value in params if key == "filter"), "")
+            if "Состояние" in filt:
+                return {"ok": True, "status": 200, "data": {"data": [{"id": "tag-state"}]}}
+            return {"ok": True, "status": 200, "data": {"data": []}}
+        if method == "POST" and path == "/v1/tags/":
+            ids["n"] += 1
+            return {"ok": True, "status": 201, "data": {"id": f"tag-{ids['n']}"}}
+        if method == "POST" and path == "/v1/objects/":
+            ids["n"] += 1
+            return {"ok": True, "status": 201, "data": {"id": f"obj-{ids['n']}"}}
+        if method == "PUT":
+            return {"ok": True, "status": 202, "data": None}
+        return {"ok": False, "status": 500, "data": None}
+
+    async def run():
+        with patch.object(mcp_server, "_request", fake_request):
+            created = await _unwrap(mcp_server.peresvet_tag_create)(
+                cn="Скорость шпинделя",
+                parent_id="machine",
+                value_type_code=1,
+                measure_units="rpm",
+                max_line_dev=0.1,
+                attrs={"prsDeviation": 9},
+                link_to_default_storage=True,
+            )
+            assert created["data"]["id"] == "tag-1"
+            assert created["storage_link"]["ok"] is True
+            assert created["storage_link"]["linked"] == ["tag-1"]
+            assert any("prsDeviation" in item for item in created["warnings"])
+
+            tree = await _unwrap(mcp_server.peresvet_apply_hierarchy)(
+                root_parent_id="root",
+                link_to_default_storage=True,
+                tree=[{
+                    "cn": "Цех 2",
+                    "children": [
+                        {
+                            "cn": "Станок 1",
+                            "tags": [
+                                {
+                                    "cn": "Скорость шпинделя",
+                                    "value_type_code": 1,
+                                    "measure_units": "rpm",
+                                    "max_line_dev": 0.1,
+                                },
+                                {
+                                    "cn": "Состояние",
+                                    "value_type_code": 0,
+                                    "attrs": {"prsDeviation": "0.1"},
+                                },
+                            ],
+                        },
+                        {
+                            "cn": "Станок 2",
+                            "tags": [
+                                {
+                                    "cn": "Скорость шпинделя",
+                                    "value_type_code": 1,
+                                    "measure_units": "rpm",
+                                    "max_line_dev": 0.1,
+                                },
+                                {"cn": "Режим", "value_type_code": 0},
+                            ],
+                        },
+                    ],
+                }],
+            )
+            assert tree["ok"] is True
+            assert tree["data"]["storage_link"]["ok"] is True
+
+            linked = await _unwrap(mcp_server.peresvet_tags_link_datastorage)(
+                tag_ids=["keep", "fresh", "keep"],
+                data_storage_id="ds-1",
+            )
+            assert linked["data"]["linked"] == ["fresh"]
+            assert linked["data"]["already_linked"] == ["keep"]
+
+    asyncio.run(run())
+
+    speed = [
+        item[3]["attributes"]
+        for item in captured
+        if item[0] == "POST" and item[1] == "/v1/tags/" and item[3]["attributes"]["cn"] == "Скорость шпинделя"
+    ]
+    assert len(speed) == 3
+    assert all(item["prsMaxLineDev"] == 0.1 and item["prsMeasureUnits"] == "rpm" for item in speed)
+    assert all("prsDeviation" not in item for item in speed)
+    state_created = [
+        item[3]["attributes"]
+        for item in captured
+        if item[0] == "POST" and item[1] == "/v1/tags/" and item[3]["attributes"]["cn"] == "Режим"
+    ]
+    assert len(state_created) == 1
+    assert state_created[0]["prsValueTypeCode"] == 0
+    assert "prsMaxLineDev" not in state_created[0]
+    repaired = [
+        item[3] for item in captured
+        if item[0] == "PUT" and item[1] == "/v1/tags/"
+    ]
+    assert repaired == [{"id": "tag-state", "attributes": {"prsMaxLineDev": 0.1}}]
+    storage_puts = [
+        item[3] for item in captured
+        if item[0] == "PUT" and item[1] == "/v1/dataStorages/"
+    ]
+    assert len(storage_puts) == 3
+    assert storage_puts[0] == {"id": "ds-default", "linkedTags": [{"tagId": "tag-1"}]}
+    tree_ids = [link["tagId"] for link in storage_puts[1]["linkedTags"]]
+    assert storage_puts[1]["id"] == "ds-default"
+    assert "tag-state" in tree_ids
+    assert len(tree_ids) == 4
+    assert storage_puts[2] == {"id": "ds-1", "linkedTags": [{"tagId": "fresh"}]}
+    explicit = [
+        item for item in captured
+        if item[0] == "GET" and item[1] == "/v1/dataStorages/" and item[2] and ("id", "ds-1") in item[2]
+    ]
+    assert len(explicit) == 1
+
+
+def test_storage_link_does_not_retry_when_links_cannot_be_read():
+    captured = []
+
+    async def fake_request(method, path, *, params=None, json_body=None):
+        captured.append((method, path, params, json_body))
+        if method == "POST":
+            return {"ok": False, "status": 422, "data": {"detail": "rejected"}}
+        if method == "GET" and path == "/v1/dataStorages/":
+            asked = None
+            if params:
+                asked = next((value for key, value in params if key == "id"), None)
+            if asked:
+                return {"ok": False, "status": 503, "data": None}
+            return {"ok": True, "status": 200, "data": {"data": [
+                {"id": "plain", "attributes": {"prsDefault": ["FALSE"]}},
+            ]}}
+        return {"ok": True, "status": 200, "data": None}
+
+    async def run():
+        with patch.object(mcp_server, "_request", fake_request):
+            failed = await _unwrap(mcp_server.peresvet_tag_create)(
+                cn="Скорость",
+                parent_id="machine",
+                max_line_dev=0.1,
+                link_to_default_storage=True,
+            )
+            assert failed["ok"] is False
+            assert failed["storage_link"]["ok"] is False
+            missing = await _unwrap(mcp_server.peresvet_tags_link_datastorage)(tag_ids=["tag-1"])
+            assert missing["ok"] is False
+            assert "prsDefault" in missing["data"]["error"]
+            unsafe = await _unwrap(mcp_server.peresvet_tags_link_datastorage)(
+                tag_ids=["tag-1", "  ", 1],
+                data_storage_id="ds-1",
+            )
+            assert unsafe["ok"] is False
+            assert "историю" in unsafe["data"]["error"]
+            empty = await _unwrap(mcp_server.peresvet_tags_link_datastorage)(tag_ids=["  "])
+            assert empty["ok"] is False
+
+    asyncio.run(run())
+    assert not any(item[0] == "PUT" for item in captured)
+
+
+def test_node_commands_cover_read_update_move_copy_delete():
+    captured = []
+
+    async def fake_request(method, path, *, params=None, json_body=None):
+        captured.append((method, path, params, json_body))
+        return {"ok": True, "status": 202, "data": {"id": "new"}}
+
+    async def run():
+        with patch.object(mcp_server, "_request", fake_request):
+            await _unwrap(mcp_server.peresvet_node_read)(
+                "tags",
+                base="prs",
+                scope=2,
+                filter={"cn": ["Насос*"]},
+                attributes=["cn", "prsMaxLineDev", "prsMeasureUnits"],
+                get_parent=True,
+            )
+            updated = await _unwrap(mcp_server.peresvet_node_update)(
+                "tags",
+                "tag-1",
+                max_line_dev=0.1,
+                measure_units="rpm",
+                attrs={"prsDeviation": 5},
+            )
+            assert any("prsDeviation" in item for item in updated["warnings"])
+            rejected = await _unwrap(mcp_server.peresvet_node_update)(
+                "objects",
+                "obj-1",
+                max_line_dev=0.1,
+            )
+            assert rejected["ok"] is False
+            await _unwrap(mcp_server.peresvet_node_move)("objects", "obj-1", "objects")
+            await _unwrap(mcp_server.peresvet_node_copy)(
+                "objects",
+                "obj-1",
+                parent_id="shop",
+                cn="Цех 2",
+            )
+            await _unwrap(mcp_server.peresvet_node_delete)("objects", ["obj-1", "obj-2"])
+            empty = await _unwrap(mcp_server.peresvet_node_update)("objects", "obj-1")
+            assert empty["ok"] is False
+
+    asyncio.run(run())
+    read = next(item for item in captured if item[0] == "GET" and item[1] == "/v1/tags/")
+    assert ("base", "prs") in read[2]
+    assert ("scope", "2") in read[2]
+    assert ("getParent", "true") in read[2]
+    assert any(item[0] == "filter" and "Насос*" in item[1] for item in read[2])
+    tag_put = next(item for item in captured if item[0] == "PUT" and item[1] == "/v1/tags/")
+    assert tag_put[3]["attributes"]["prsMaxLineDev"] == 0.1
+    assert tag_put[3]["attributes"]["prsMeasureUnits"] == "rpm"
+    assert "prsDeviation" not in tag_put[3]["attributes"]
+    moved = next(item for item in captured if item[0] == "PUT" and item[1] == "/v1/objects/" and item[3].get("parentId") == "objects")
+    assert moved[3] == {"id": "obj-1", "parentId": "objects"}
+    copied = next(item for item in captured if item[1] == "/v1/objects/copy")
+    assert copied[3]["attributes"]["cn"] == "Цех 2"
+    assert copied[3]["parentId"] == "shop"
+    deleted = next(item for item in captured if item[0] == "DELETE")
+    assert deleted[3] == {"id": ["obj-1", "obj-2"]}
+
+
+def test_apply_hierarchy_nests_objects_to_any_depth():
+    captured = []
+
+    async def fake_request(method, path, *, params=None, json_body=None):
+        captured.append((method, path, params, json_body))
+        if method == "GET" and path == "/v1/dataStorages/":
+            asked = None
+            if params:
+                asked = next((value for key, value in params if key == "id"), None)
+            if asked:
+                return {"ok": True, "status": 200, "data": {"data": [{"id": asked, "linkedTags": []}]}}
+            return {"ok": True, "status": 200, "data": {"data": [{
+                "id": "ds-default",
+                "attributes": {"prsDefault": ["TRUE"]},
+            }]}}
+        if method == "GET":
+            return {"ok": True, "status": 200, "data": {"data": []}}
+        if method == "POST" and path == "/v1/objects/":
+            return {"ok": True, "status": 201, "data": {"id": "obj-" + json_body["attributes"]["cn"]}}
+        if method == "POST" and path == "/v1/tags/":
+            return {"ok": True, "status": 201, "data": {"id": "tag-" + json_body["attributes"]["cn"]}}
+        if method == "PUT":
+            return {"ok": True, "status": 202, "data": None}
+        return {"ok": False, "status": 500, "data": None}
+
+    async def run():
+        with patch.object(mcp_server, "_request", fake_request):
+            result = await _unwrap(mcp_server.peresvet_apply_hierarchy)(
+                root_parent_id="root",
+                tree=[{
+                    "cn": "Площадка",
+                    "tags": [{
+                        "cn": "Температура",
+                        "value_type_code": 1,
+                        "measure_units": "°C",
+                        "max_line_dev": 0.1,
+                    }],
+                    "children": [{
+                        "cn": "Установка",
+                        "children": [{
+                            "cn": "Насос",
+                            "tags": [
+                                {"cn": "Давление", "value_type_code": 1, "measure_units": "bar", "max_line_dev": 0.1},
+                                {"cn": "Состояние", "value_type_code": 0},
+                            ],
+                        }],
+                    }],
+                }],
+            )
+            assert result["ok"] is True
+
+    asyncio.run(run())
+    objects = {
+        item[3]["attributes"]["cn"]: item[3]["parentId"]
+        for item in captured
+        if item[0] == "POST" and item[1] == "/v1/objects/"
+    }
+    assert objects == {
+        "Площадка": "root",
+        "Установка": "obj-Площадка",
+        "Насос": "obj-Установка",
+    }
+    tags = {
+        item[3]["attributes"]["cn"]: item[3]["parentId"]
+        for item in captured
+        if item[0] == "POST" and item[1] == "/v1/tags/"
+    }
+    assert tags["Температура"] == "obj-Площадка"
+    assert tags["Давление"] == "obj-Насос"
+    assert tags["Состояние"] == "obj-Насос"
+    linked = next(item[3] for item in captured if item[0] == "PUT" and item[1] == "/v1/dataStorages/")
+    assert {link["tagId"] for link in linked["linkedTags"]} == {
+        "tag-Температура",
+        "tag-Давление",
+        "tag-Состояние",
+    }

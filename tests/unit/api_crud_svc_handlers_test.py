@@ -12,9 +12,11 @@ from src.common.api_crud_svc import (
     NodeCreate,
     NodeDelete,
     NodeRead,
+    NodeUpdate,
     coerce_prs_json_config_string_value,
     coerce_prs_json_strings_in_mapping_tree,
     valid_base,
+    valid_parent_ref,
     valid_uuid,
     valid_uuid_for_read,
 )
@@ -26,6 +28,17 @@ def test_uuid_and_json_config_validators():
     assert valid_uuid([uid]) == [uid]
     with pytest.raises(ValueError):
         valid_uuid("not-a-guid")
+    assert valid_parent_ref("objects") == "objects"
+    assert valid_parent_ref("reports") == "reports"
+    assert valid_parent_ref(uid) == uid
+    with pytest.raises(ValueError):
+        valid_parent_ref("cn=reports,cn=prs")
+    with pytest.raises(ValueError):
+        valid_parent_ref("a)(b")
+    moved = NodeUpdate.model_validate({"id": uid, "parentId": "reports"})
+    assert moved.parentId == "reports"
+    created = NodeCreate.model_validate({"parentId": "objects", "attributes": {"cn": "Цех"}})
+    assert created.parentId == "objects"
     assert valid_uuid_for_read("") == ""
     assert valid_uuid_for_read("  ") == ""
     assert valid_base(None) is None

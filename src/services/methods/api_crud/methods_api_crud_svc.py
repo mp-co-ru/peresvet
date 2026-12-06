@@ -180,10 +180,15 @@ class MethodCopy(BaseModel):
     sourceId: str = Field(title="Id копируемого метода")
     parentId: str = Field(title="Id тега или тревоги-родителя для новой копии")
 
-    @field_validator("sourceId", "parentId")
+    @field_validator("sourceId")
     @classmethod
-    def validate_copy_ids(cls, v: str) -> str:
+    def validate_copy_source(cls, v: str) -> str:
         return svc.valid_uuid(v)
+
+    @field_validator("parentId")
+    @classmethod
+    def validate_copy_parent(cls, v: str) -> str:
+        return svc.valid_parent_ref(v)
 
 class MethodsAPICRUD(svc.APICRUDSvc):
     """Сервис работы с методами в иерархии.

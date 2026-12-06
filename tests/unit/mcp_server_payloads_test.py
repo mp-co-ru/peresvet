@@ -189,3 +189,94 @@ def test_method_catalog_and_ptz_payloads():
     assert image == {"tagId": "tag-1", "action": "image_set", "brightness": 40}
     log_params = service_log_params(["methods_app", "tags_app"], limit=20, clear=False)
     assert log_params == [("service", "methods_app"), ("service", "tags_app"), ("limit", "20"), ("clear", "false")]
+
+
+def test_tag_deviation_is_prs_max_line_dev_and_storage_link_skips_existing():
+    from src.mcp_server.payloads import (
+        datastorage_link_body,
+        default_datastorage_id,
+        linked_tag_ids_from_storage,
+        tag_attributes,
+        tag_update_attributes,
+    )
+
+    attributes, warnings = tag_attributes(
+        cn="Скорость шпинделя",
+        value_type_code=1,
+        measure_units="rpm",
+        max_line_dev=0.1,
+        attrs={"prsDeviation": 5},
+    )
+    assert attributes["prsMeasureUnits"] == "rpm"
+    assert attributes["prsMaxLineDev"] == 0.1
+    assert attributes["prsValueTypeCode"] == 1
+    assert "prsDeviation" not in attributes
+    assert any("prsDeviation" in item for item in warnings)
+
+    aliased, alias_warnings = tag_attributes(
+        cn="Состояние",
+        value_type_code=0,
+        attrs={"prsDeviation": "0,1"},
+    )
+    assert aliased["prsMaxLineDev"] == 0.1
+    assert aliased["prsValueTypeCode"] == 0
+    assert alias_warnings
+
+    patch, _patch_warnings = tag_update_attributes(attrs={"prsDeviation": 0.1}, measure_units="rpm")
+    assert patch == {"prsMeasureUnits": "rpm", "prsMaxLineDev": 0.1}
+    assert tag_update_attributes()[0] == {}
+
+    storage_id = default_datastorage_id([
+        {"id": "other", "attributes": {"prsDefault": ["FALSE"]}},
+        {"id": "ds-default", "attributes": {"prsDefault": ["TRUE"]}},
+    ])
+    assert storage_id == "ds-default"
+    assert default_datastorage_id([{"id": "plain", "attributes": {"cn": ["psql"]}}]) is None
+
+    linked = linked_tag_ids_from_storage({
+        "linkedTags": [{"tagId": "old"}, "bare", {"id": "also"}],
+    })
+    assert linked == {"old", "bare", "also"}
+    assert datastorage_link_body("ds-default", ["new"]) == {
+        "id": "ds-default",
+        "linkedTags": [{"tagId": "new"}],
+    }
+
+
+def test_hierarchy_schema_names_deviation_and_node_commands():
+    from src.mcp_server.payloads import (
+        HierarchyTag,
+        coerce_hierarchy_node,
+        copy_payload,
+        node_delete_body,
+        node_update_body,
+    )
+
+    description = HierarchyTag.model_json_schema()["properties"]["max_line_dev"]["description"]
+    assert "prsMaxLineDev" in description
+    assert "prsDeviation" in description
+    node = coerce_hierarchy_node({
+        "cn": "Площадка",
+        "tags": [{"cn": "Температура", "value_type_code": 1}],
+        "children": [{
+            "cn": "Установка",
+            "children": [{
+                "cn": "Насос",
+                "tags": [{
+                    "cn": "Давление",
+                    "value_type_code": 1,
+                    "measure_units": "bar",
+                    "prsDeviation": 0.1,
+                }],
+            }],
+        }],
+    })
+    assert node["tags"][0]["cn"] == "Температура"
+    tag = node["children"][0]["children"][0]["tags"][0]
+    assert tag["attrs"]["prsDeviation"] == 0.1
+    assert tag["measure_units"] == "bar"
+    body, warnings = node_update_body(node_id="tag-1", max_line_dev=0.1, cn="Скорость")
+    assert body == {"id": "tag-1", "attributes": {"cn": "Скорость", "prsMaxLineDev": 0.1}}
+    assert warnings == []
+    assert node_delete_body("obj-1") == {"id": ["obj-1"]}
+    assert copy_payload(source_id="s", parent_id="objects", cn="Цех 2")["attributes"]["cn"] == "Цех 2"

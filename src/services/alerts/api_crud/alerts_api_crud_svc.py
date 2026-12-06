@@ -74,10 +74,15 @@ class AlertCopy(BaseModel):
     parentId: str = Field(title="Id тега-родителя для новой копии")
     attributes: dict | None = Field(None, title="Необязательные атрибуты корня копии (например cn).")
 
-    @field_validator("sourceId", "parentId")
+    @field_validator("sourceId")
     @classmethod
-    def validate_copy_ids(cls, v: str) -> str:
+    def validate_copy_source(cls, v: str) -> str:
         return svc.valid_uuid(v)
+
+    @field_validator("parentId")
+    @classmethod
+    def validate_copy_parent(cls, v: str) -> str:
+        return svc.valid_parent_ref(v)
 
 class AlertsAPICRUD(svc.APICRUDSvc):
     """Сервис работы с тегами в иерархии.
