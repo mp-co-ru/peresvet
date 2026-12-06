@@ -792,7 +792,12 @@ class HierarchyTag(BaseModel):
 
 
 class HierarchyObject(BaseModel):
-    """Объект внутри ``peresvet_apply_hierarchy``."""
+    """Проверка узла внутри сервера.
+
+    В схему MCP этот тип не отдаётся: ``children`` ссылается на тот же
+    класс, и клиент на JavaScript разворачивает ссылку без конца,
+    пока не кончится стек.
+    """
 
     model_config = ConfigDict(extra="allow")
 

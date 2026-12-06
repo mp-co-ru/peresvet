@@ -480,6 +480,17 @@ def test_node_commands_cover_read_update_move_copy_delete():
     assert deleted[3] == {"id": ["obj-1", "obj-2"]}
 
 
+def test_apply_hierarchy_tool_schema_is_not_recursive():
+    import typing
+
+    annotation = typing.get_type_hints(
+        _unwrap(mcp_server.peresvet_apply_hierarchy),
+        include_extras=True,
+    )["tree"]
+    tree_type = typing.get_args(annotation)[0]
+    assert tree_type == list[dict[str, typing.Any]]
+
+
 def test_apply_hierarchy_nests_objects_to_any_depth():
     captured = []
 

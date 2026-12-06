@@ -17,7 +17,6 @@ from .payloads import (
     bool_str,
     connector_create_payload,
     connector_update_payload,
-    HierarchyObject,
     coerce_hierarchy_node,
     copy_payload,
     crud_query_to_params,
@@ -499,7 +498,7 @@ async def peresvet_tag_create(
 async def peresvet_apply_hierarchy(
     *,
     root_parent_id: Annotated[str, Field(description="UUID объекта или папки, внутри которой создаётся дерево. Корень ветки объектов — не передаётся именем: нужен id.")],
-    tree: Annotated[list[HierarchyObject], Field(description="Дерево объектов любой глубины. children — вложенные объекты, tags — теги этого объекта; теги допустимы на любом уровне. У тега: value_type_code 0 целое или 1 вещественное, measure_units, max_line_dev — значимое отклонение (prsMaxLineDev, не prsDeviation).")],
+    tree: Annotated[list[dict[str, Any]], Field(description="Дерево объектов любой глубины, обычный список словарей без вложенной JSON-схемы. children — вложенные объекты того же вида, tags — теги этого объекта. У тега: cn, value_type_code (0 целое, 1 вещественное), measure_units, max_line_dev — значимое отклонение (prsMaxLineDev, не prsDeviation).")],
     idempotent: Annotated[bool, Field(description="true — узел с тем же именем у того же родителя не создаётся снова. Заданные единицы и значимое отклонение дописываются.")] = True,
     continue_on_error: Annotated[bool, Field(description="true — ошибка одного узла не останавливает остальные.")] = True,
     link_to_default_storage: Annotated[bool, Field(description="true (по умолчанию) — все теги дерева одним запросом привязываются к хранилищу с prsDefault=true. Без привязки история не пишется. Уже привязанные пропускаются: повтор стёр бы историю.")] = True,
