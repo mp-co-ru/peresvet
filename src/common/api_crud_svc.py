@@ -66,6 +66,31 @@ from src.common.base_svc import BaseSvc
 from src.common.api_crud_settings import APICRUDSettings
 from src.common.authorization import authorize_action
 
+def valid_parent_ref(value: Any) -> Any:
+    """Родитель узла: UUID или короткое имя корня ветки.
+
+    Имя не сверяется со списком сервисов. Новый сервис добавляет свой
+    корень под ``cn=prs``, и общий CRUD этот набор не знает.
+    """
+    if value is None:
+        return value
+    if not isinstance(value, str):
+        return valid_uuid(value)
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        UUID(text)
+        return text
+    except ValueError:
+        pass
+    from src.common.hierarchy_folders import bare_root_name, node_ref_error
+
+    if bare_root_name(text):
+        return text
+    raise ValueError(node_ref_error(text) or "Некорректный идентификатор узла.")
+
+
 def valid_uuid(id: str | list[str]) -> str | list[str]:
     """Валидатор идентификаторов.
     Идентификатор должен быть в виде GUID.
@@ -211,7 +236,7 @@ class NodeCreate(BaseModel):
     @field_validator("parentId")
     @classmethod
     def validate_parent_id(cls, v: Any) -> Any:
-        return valid_uuid(v)
+        return valid_parent_ref(v)
 class NodeDelete(BaseModel):
     """Базовый класс, описывающий параметры
     команды для удаления узла.
@@ -243,10 +268,15 @@ class NodeUpdate(NodeCreate):
     id: str = Field(title="Идентификатор изменяемого узла.",
                     description="Должен быть в формате GUID.")
 
-    @field_validator("parentId", "id")
+    @field_validator("id")
     @classmethod
-    def validate_ids(cls, v: Any) -> Any:
+    def validate_id(cls, v: Any) -> Any:
         return valid_uuid(v)
+
+    @field_validator("parentId")
+    @classmethod
+    def validate_update_parent_id(cls, v: Any) -> Any:
+        return valid_parent_ref(v)
 class NodeRead(BaseModel):
     """Базовый класс, описывающий параметры для команды
     поиска/чтения узлов.

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 
 def extract_created_id(resp: dict[str, Any]) -> str | None:
     if not resp.get("ok"):
@@ -228,14 +230,18 @@ def copy_payload(
     *,
     source_id: str,
     parent_id: str | None = None,
+    cn: str | None = None,
     attributes: dict[str, Any] | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"sourceId": source_id}
     if parent_id is not None:
         body["parentId"] = parent_id
-    if attributes:
-        body["attributes"] = attributes
+    attrs = dict(attributes or {})
+    if cn is not None:
+        attrs["cn"] = cn
+    if attrs:
+        body["attributes"] = attrs
     if extra:
         body.update(extra)
     return body
@@ -547,3 +553,356 @@ def auth_headers(bearer_token: str | None) -> dict[str, str]:
     if token.lower().startswith("bearer "):
         return {"Authorization": token}
     return {"Authorization": f"Bearer {token}"}
+
+
+# Имена, которые модель подставляет вместо prsMaxLineDev. Такого атрибута
+# в LDAP нет: API его отбрасывает, и значимое отклонение не сохраняется.
+PRS_MAX_LINE_DEV_ALIASES = (
+    "prsDeviation",
+    "deviation",
+    "maxDeviation",
+    "prsMaxDeviation",
+)
+
+
+def coerce_max_line_dev(value: Any) -> float | None:
+    """Число для ``prsMaxLineDev``. ``None`` и нечисло оставляют поле пустым."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip().replace(",", ".")
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            return None
+    return None
+
+
+def tag_attributes(
+    *,
+    cn: str,
+    value_type_code: int = 1,
+    description: str | None = None,
+    default_value: Any | None = None,
+    measure_units: str | None = None,
+    max_line_dev: Any | None = None,
+    prs_step: bool | None = None,
+    prs_update: bool | None = None,
+    prs_active: bool | None = None,
+    attrs: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Атрибуты ``POST /v1/tags/`` и предупреждения о неверном имени отклонения.
+
+    Значимое отклонение пишется только в ``prsMaxLineDev``. Явный
+    ``max_line_dev`` важнее одноимённого ключа в ``attrs`` и важнее псевдонимов.
+    """
+    warnings: list[str] = []
+    attributes: dict[str, Any] = {"cn": cn, "prsValueTypeCode": int(value_type_code)}
+    if description is not None:
+        attributes["description"] = description
+    if default_value is not None:
+        attributes["prsDefaultValue"] = default_value
+    if measure_units is not None:
+        attributes["prsMeasureUnits"] = measure_units
+    if prs_step is not None:
+        attributes["prsStep"] = prs_step
+    if prs_update is not None:
+        attributes["prsUpdate"] = prs_update
+    if prs_active is not None:
+        attributes["prsActive"] = prs_active
+
+    extra = dict(attrs or {})
+    alias_raw: Any = None
+    alias_names: list[str] = []
+    for key in PRS_MAX_LINE_DEV_ALIASES:
+        if key not in extra:
+            continue
+        alias_names.append(key)
+        if alias_raw is None:
+            alias_raw = extra[key]
+        extra.pop(key)
+    if alias_names:
+        warnings.append(
+            "Атрибута "
+            + ", ".join(alias_names)
+            + " нет. Значимое отклонение записывается в prsMaxLineDev."
+        )
+
+    explicit = coerce_max_line_dev(max_line_dev)
+    if explicit is None and "prsMaxLineDev" in extra:
+        explicit = coerce_max_line_dev(extra.get("prsMaxLineDev"))
+    if explicit is None and alias_raw is not None:
+        explicit = coerce_max_line_dev(alias_raw)
+    if explicit is not None:
+        attributes["prsMaxLineDev"] = explicit
+        extra.pop("prsMaxLineDev", None)
+    elif max_line_dev is not None or alias_raw is not None or "prsMaxLineDev" in extra:
+        warnings.append(
+            "Значимое отклонение не разобрано как число и не записано. "
+            "Передайте max_line_dev числом, например 0.1."
+        )
+        extra.pop("prsMaxLineDev", None)
+    attributes.update(extra)
+    return attributes, warnings
+
+
+def tag_update_attributes(
+    *,
+    measure_units: str | None = None,
+    max_line_dev: Any | None = None,
+    prs_step: bool | None = None,
+    prs_update: bool | None = None,
+    prs_active: bool | None = None,
+    attrs: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Поля для ``PUT`` уже существующего тега.
+
+    Имя не меняется. Тип значения меняется только отдельным полем
+    ``peresvet_node_update``, не при повторном создании дерева.
+    """
+    full, warnings = tag_attributes(
+        cn="_",
+        measure_units=measure_units,
+        max_line_dev=max_line_dev,
+        prs_step=prs_step,
+        prs_update=prs_update,
+        prs_active=prs_active,
+        attrs=attrs,
+    )
+    patch: dict[str, Any] = {}
+    if measure_units is not None and "prsMeasureUnits" in full:
+        patch["prsMeasureUnits"] = full["prsMeasureUnits"]
+    if prs_step is not None:
+        patch["prsStep"] = prs_step
+    if prs_update is not None:
+        patch["prsUpdate"] = prs_update
+    if prs_active is not None:
+        patch["prsActive"] = prs_active
+    wants_dev = max_line_dev is not None or any(
+        key in (attrs or {}) for key in (*PRS_MAX_LINE_DEV_ALIASES, "prsMaxLineDev")
+    )
+    if wants_dev and "prsMaxLineDev" in full:
+        patch["prsMaxLineDev"] = full["prsMaxLineDev"]
+    return patch, warnings
+
+
+def default_datastorage_id(items: list[dict[str, Any]]) -> str | None:
+    """Id хранилища с ``prsDefault=true`` среди узлов ``GET /v1/dataStorages/``."""
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        attrs = item.get("attributes") or {}
+        raw = attrs.get("prsDefault")
+        if isinstance(raw, list):
+            raw = raw[0] if raw else None
+        if raw in (True, "TRUE", "true", "1", 1) and isinstance(item.get("id"), str):
+            storage_id = item["id"].strip()
+            if storage_id:
+                return storage_id
+    return None
+
+
+def linked_tag_ids_from_storage(item: dict[str, Any]) -> set[str]:
+    """Id тегов, уже привязанных к хранилищу. Повторная привязка стирает историю."""
+    found: set[str] = set()
+    for link in item.get("linkedTags") or []:
+        if isinstance(link, str) and link.strip():
+            found.add(link.strip())
+            continue
+        if not isinstance(link, dict):
+            continue
+        tag_id = link.get("tagId") or link.get("id")
+        if isinstance(tag_id, str) and tag_id.strip():
+            found.add(tag_id.strip())
+    return found
+
+
+def datastorage_link_body(storage_id: str, tag_ids: list[str]) -> dict[str, Any]:
+    return {
+        "id": storage_id,
+        "linkedTags": [{"tagId": tag_id} for tag_id in tag_ids],
+    }
+
+
+_OBJECT_NODE_KEYS = frozenset({"cn", "description", "attrs", "tags", "children"})
+_TAG_NODE_KEYS = frozenset({
+    "cn",
+    "description",
+    "value_type_code",
+    "default_value",
+    "measure_units",
+    "max_line_dev",
+    "prs_step",
+    "prs_update",
+    "attrs",
+})
+
+
+class HierarchyTag(BaseModel):
+    """Тег внутри ``peresvet_apply_hierarchy``.
+
+    Поля ниже — это контракт для агента: имена параметров, не выдуманные
+    атрибуты LDAP. Значимое отклонение — ``max_line_dev`` (``prsMaxLineDev``).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    cn: str = Field(description="Имя тега. Уникально среди тегов этого объекта.")
+    description: str | None = Field(None, description="Описание тега.")
+    value_type_code: int = Field(
+        1,
+        description=(
+            "Тип значения, атрибут prsValueTypeCode. "
+            "0 целое, 1 вещественное, 2 строка, 3 дискретное, 4 json, "
+            "5 таблица, 6 видеопоток."
+        ),
+    )
+    measure_units: str | None = Field(
+        None,
+        description="Единицы измерения, атрибут prsMeasureUnits. Пример: rpm.",
+    )
+    max_line_dev: float | None = Field(
+        None,
+        description=(
+            "Значимое отклонение, атрибут prsMaxLineDev. "
+            "Для чисел значение, отличающееся меньше чем на эту величину, не пишется. "
+            "0 — писать всё. Атрибута prsDeviation нет: платформа его отбросит."
+        ),
+    )
+    default_value: Any | None = Field(
+        None,
+        description="Начальное значение, атрибут prsDefaultValue.",
+    )
+    prs_step: bool | None = Field(
+        None,
+        description="Шаговый тег, атрибут prsStep. true — между точками значение не интерполируется.",
+    )
+    prs_update: bool | None = Field(
+        None,
+        description="Атрибут prsUpdate. true — новая точка с той же меткой времени заменяет старую.",
+    )
+    attrs: dict[str, Any] | None = Field(
+        None,
+        description="Прочие известные атрибуты. Значимое отклонение передавайте полем max_line_dev.",
+    )
+
+
+class HierarchyObject(BaseModel):
+    """Проверка узла внутри сервера.
+
+    В схему MCP этот тип не отдаётся: ``children`` ссылается на тот же
+    класс, и клиент на JavaScript разворачивает ссылку без конца,
+    пока не кончится стек.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    cn: str = Field(description="Имя объекта. Уникально среди объектов этого родителя.")
+    description: str | None = Field(None, description="Описание объекта.")
+    attrs: dict[str, Any] | None = Field(
+        None,
+        description="Прочие атрибуты объекта: prsActive, prsIndex, prsDefault, prsJsonConfigString.",
+    )
+    tags: list[HierarchyTag] = Field(
+        default_factory=list,
+        description="Теги, лежащие прямо в этом объекте.",
+    )
+    children: list["HierarchyObject"] = Field(
+        default_factory=list,
+        description="Вложенные объекты любой глубины. У каждого свои tags и свои children.",
+    )
+
+
+HierarchyObject.model_rebuild()
+
+
+def fold_unknown_attributes(node: dict[str, Any], known: frozenset[str]) -> dict[str, Any]:
+    """Неизвестные ключи узла уходят в ``attrs``, чтобы псевдоним отклонения не потерялся."""
+    data = dict(node)
+    attrs = dict(data.get("attrs") or {})
+    for key in list(data):
+        if key in known:
+            continue
+        attrs.setdefault(key, data.pop(key))
+    data["attrs"] = attrs or None
+    return data
+
+
+def coerce_hierarchy_node(node: Any) -> dict[str, Any]:
+    if isinstance(node, HierarchyObject):
+        data = node.model_dump()
+    else:
+        data = HierarchyObject.model_validate(node).model_dump()
+    data = fold_unknown_attributes(data, _OBJECT_NODE_KEYS)
+    data["tags"] = [
+        fold_unknown_attributes(tag, _TAG_NODE_KEYS) for tag in (data.get("tags") or [])
+    ]
+    data["children"] = [coerce_hierarchy_node(child) for child in (data.get("children") or [])]
+    return data
+
+
+def node_update_body(
+    *,
+    node_id: str,
+    cn: str | None = None,
+    description: str | None = None,
+    prs_active: bool | None = None,
+    prs_default: bool | None = None,
+    prs_index: int | None = None,
+    prs_entity_type_code: int | None = None,
+    parent_id: str | None = None,
+    value_type_code: int | None = None,
+    measure_units: str | None = None,
+    max_line_dev: Any | None = None,
+    prs_step: bool | None = None,
+    prs_update: bool | None = None,
+    default_value: Any | None = None,
+    attrs: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Тело ``PUT /v1/<сущность>/``: только переданные поля."""
+    attributes: dict[str, Any] = {}
+    if cn is not None:
+        attributes["cn"] = cn
+    if description is not None:
+        attributes["description"] = description
+    if prs_active is not None:
+        attributes["prsActive"] = prs_active
+    if prs_default is not None:
+        attributes["prsDefault"] = prs_default
+    if prs_index is not None:
+        attributes["prsIndex"] = prs_index
+    if prs_entity_type_code is not None:
+        attributes["prsEntityTypeCode"] = prs_entity_type_code
+    if value_type_code is not None:
+        attributes["prsValueTypeCode"] = int(value_type_code)
+    if default_value is not None:
+        attributes["prsDefaultValue"] = default_value
+    patch, warnings = tag_update_attributes(
+        measure_units=measure_units,
+        max_line_dev=max_line_dev,
+        prs_step=prs_step,
+        prs_update=prs_update,
+        attrs=attrs,
+    )
+    for key, value in patch.items():
+        attributes.setdefault(key, value)
+    extra = dict(attrs or {})
+    for key in (*PRS_MAX_LINE_DEV_ALIASES, "prsMaxLineDev"):
+        extra.pop(key, None)
+    attributes.update(extra)
+    body: dict[str, Any] = {"id": node_id}
+    if parent_id is not None:
+        body["parentId"] = parent_id
+    if attributes:
+        body["attributes"] = attributes
+    return body, warnings
+
+
+def node_delete_body(node_id: str | list[str]) -> dict[str, Any]:
+    if isinstance(node_id, str):
+        return {"id": [node_id]}
+    return {"id": list(node_id)}

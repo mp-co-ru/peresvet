@@ -1,9 +1,11 @@
+import asyncio
 import json
 import os
-from typing import Any, Literal, Mapping, Sequence, Tuple
+from typing import Annotated, Any, Literal, Mapping, Sequence, Tuple
 
 import aiohttp
 from fastmcp import FastMCP
+from pydantic import Field, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
@@ -15,16 +17,24 @@ from .payloads import (
     bool_str,
     connector_create_payload,
     connector_update_payload,
+    coerce_hierarchy_node,
     copy_payload,
     crud_query_to_params,
+    datastorage_link_body,
+    default_datastorage_id,
     extract_created_id,
+    linked_tag_ids_from_storage,
     linked_tag_payload,
+    tag_attributes,
+    tag_update_attributes,
     method_description_payload,
     method_folder_payload,
     method_folder_query_to_params,
     user_folder_payload,
     user_folder_query_to_params,
     method_parameter_payload,
+    node_delete_body,
+    node_update_body,
     prepare_data_query,
     ptz_command_payload,
     schedule_create_payload,
@@ -178,6 +188,119 @@ async def _find_child_by_cn(entity: Literal["objects", "tags"], *, parent_id: st
     return None
 
 
+def _response_items(resp: dict[str, Any]) -> list[dict[str, Any]]:
+    data = resp.get("data")
+    if isinstance(data, dict) and isinstance(data.get("data"), list):
+        return [item for item in data["data"] if isinstance(item, dict)]
+    return []
+
+
+async def _resolve_datastorage_id(data_storage_id: str | None) -> tuple[str | None, dict[str, Any] | None]:
+    if isinstance(data_storage_id, str) and data_storage_id.strip():
+        return data_storage_id.strip(), None
+    resp = await _request(
+        "GET",
+        "/v1/dataStorages/",
+        params=[
+            ("scope", "2"),
+            ("attributes", "cn"),
+            ("attributes", "prsDefault"),
+        ],
+    )
+    if not resp.get("ok"):
+        return None, resp
+    return default_datastorage_id(_response_items(resp)), resp
+
+
+async def _link_tags_to_datastorage(
+    tag_ids: list[str],
+    data_storage_id: str | None = None,
+) -> dict[str, Any]:
+    """Привязать теги одним PUT. Уже привязанные пропускаются: повтор стирает историю."""
+    unique: list[str] = []
+    seen: set[str] = set()
+    for tag_id in tag_ids:
+        if not isinstance(tag_id, str):
+            continue
+        cleaned = tag_id.strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        unique.append(cleaned)
+    if not unique:
+        return {
+            "ok": False,
+            "error": "Список tag_ids пуст.",
+            "linked": [],
+            "already_linked": [],
+        }
+
+    storage_id, lookup = await _resolve_datastorage_id(data_storage_id)
+    if not storage_id:
+        message = (
+            "Хранилище не найдено."
+            if data_storage_id
+            else "Нет хранилища данных по умолчанию (атрибут prsDefault=true)."
+        )
+        return {
+            "ok": False,
+            "error": message,
+            "data_storage_id": None,
+            "linked": [],
+            "already_linked": [],
+            "lookup": lookup,
+        }
+
+    listed = await _request(
+        "GET",
+        "/v1/dataStorages/",
+        params=[
+            ("id", storage_id),
+            ("getLinkedTags", "true"),
+            ("attributes", "cn"),
+        ],
+    )
+    if not listed.get("ok"):
+        return {
+            "ok": False,
+            "error": (
+                "Не удалось прочитать привязки хранилища. "
+                "Повторная привязка не отправлена: она стёрла бы историю уже привязанных тегов."
+            ),
+            "data_storage_id": storage_id,
+            "linked": [],
+            "already_linked": [],
+            "lookup": listed,
+        }
+    items = _response_items(listed)
+    already = linked_tag_ids_from_storage(items[0]) if items else set()
+    pending = [tag_id for tag_id in unique if tag_id not in already]
+    already_linked = [tag_id for tag_id in unique if tag_id in already]
+    if not pending:
+        return {
+            "ok": True,
+            "data_storage_id": storage_id,
+            "linked": [],
+            "already_linked": already_linked,
+        }
+    resp = await _request(
+        "PUT",
+        "/v1/dataStorages/",
+        json_body=datastorage_link_body(storage_id, pending),
+    )
+    result: dict[str, Any] = {
+        "ok": bool(resp.get("ok")),
+        "status": resp.get("status"),
+        "data_storage_id": storage_id,
+        "linked": pending if resp.get("ok") else [],
+        "already_linked": already_linked,
+        "data": resp.get("data"),
+    }
+    if not resp.get("ok"):
+        result["error"] = "Привязка к хранилищу не выполнена."
+    return result
+
+
 @mcp.tool
 async def peresvet_objects_list(
     *,
@@ -226,23 +349,31 @@ async def peresvet_objects_tree(*, base: str | None = None) -> dict[str, Any]:
 @mcp.tool
 async def peresvet_object_create(
     *,
-    cn: str,
-    parent_id: str | None = None,
-    description: str | None = None,
-    attrs: dict[str, Any] | None = None,
+    cn: Annotated[str, Field(description="Имя объекта. Уникально среди соседей одного родителя.")],
+    parent_id: Annotated[str | None, Field(description="UUID родителя: объект или папка prsFolder. Пусто — корень ветки objects. Дерево из нескольких уровней — peresvet_apply_hierarchy.")] = None,
+    description: Annotated[str | None, Field(description="Описание объекта.")] = None,
+    prs_active: Annotated[bool | None, Field(description="Атрибут prsActive. false выключает объект.")] = None,
+    prs_index: Annotated[int | None, Field(description="Атрибут prsIndex. Порядок среди соседей.")] = None,
+    prs_default: Annotated[bool | None, Field(description="Атрибут prsDefault. Узел по умолчанию среди соседей.")] = None,
+    attrs: Annotated[dict[str, Any] | None, Field(description="Прочие атрибуты, например prsJsonConfigString.")] = None,
 ) -> dict[str, Any]:
-    """Create an object node, optionally under a parent.
+    """Создать один объект. POST /v1/objects/.
 
-    This wraps `POST /v1/objects/`.
-
-    - `cn`: object name (required).
-    - `parent_id`: UUID of a parent object or user folder (`prsFolder`). If omitted, the object is created under the objects root.
-      A folder id is accepted. This is the crucial field for building a tree (otherwise you'll get a "flat" list at root).
-    - `attrs`: extra node attributes (e.g. `prsActive`, `prsDefault`, `prsIndex`, `prsJsonConfigString`, ...).
+    Вложенные объекты этим вызовом не создаются: у каждого свой parent_id.
+    Дерево любой глубины — один вызов peresvet_apply_hierarchy.
+    Изменить поля — peresvet_node_update. Перенести поддерево — peresvet_node_move.
+    Копировать поддерево — peresvet_node_copy. Удалить поддерево — peresvet_node_delete.
+    Прочитать — peresvet_node_read.
     """
     attributes: dict[str, Any] = {"cn": cn}
     if description is not None:
         attributes["description"] = description
+    if prs_active is not None:
+        attributes["prsActive"] = prs_active
+    if prs_index is not None:
+        attributes["prsIndex"] = prs_index
+    if prs_default is not None:
+        attributes["prsDefault"] = prs_default
     if attrs:
         attributes.update(attrs)
     payload: dict[str, Any] = {"attributes": attributes}
@@ -304,68 +435,172 @@ async def peresvet_tags_tree(*, base: str | None = None) -> dict[str, Any]:
 @mcp.tool
 async def peresvet_tag_create(
     *,
-    cn: str,
-    parent_id: str,
-    description: str | None = None,
-    value_type_code: int = 1,
-    default_value: Any | None = None,
-    measure_units: str | None = None,
-    attrs: dict[str, Any] | None = None,
+    cn: Annotated[str, Field(description="Имя тега. Уникально среди тегов этого родителя.")],
+    parent_id: Annotated[str, Field(description="UUID объекта или папки prsFolder, куда кладётся тег.")],
+    description: Annotated[str | None, Field(description="Описание тега.")] = None,
+    value_type_code: Annotated[int, Field(description="Тип значения, prsValueTypeCode. 0 целое, 1 вещественное, 2 строка, 3 дискретное, 4 json, 5 таблица, 6 видеопоток.")] = 1,
+    default_value: Annotated[Any | None, Field(description="Начальное значение, prsDefaultValue.")] = None,
+    measure_units: Annotated[str | None, Field(description="Единицы измерения, prsMeasureUnits. Пример: rpm.")] = None,
+    max_line_dev: Annotated[float | None, Field(description="Значимое отклонение, prsMaxLineDev. Атрибута prsDeviation нет.")] = None,
+    prs_step: Annotated[bool | None, Field(description="Шаговый тег, prsStep.")] = None,
+    prs_update: Annotated[bool | None, Field(description="prsUpdate. true — точка с той же меткой времени заменяет старую.")] = None,
+    prs_active: Annotated[bool | None, Field(description="prsActive. false — тег не читается и не пишется.")] = None,
+    link_to_default_storage: Annotated[bool, Field(description="После создания привязать тег к хранилищу с prsDefault=true. Без привязки история не пишется.")] = False,
+    data_storage_id: Annotated[str | None, Field(description="UUID хранилища вместо хранилища по умолчанию.")] = None,
+    attrs: Annotated[dict[str, Any] | None, Field(description="Прочие атрибуты. Отклонение сюда не класть: есть max_line_dev.")] = None,
 ) -> dict[str, Any]:
-    """Create a tag under an object or a user folder.
+    """Создать один тег. POST /v1/tags/. Без привязки к хранилищу история не пишется.
 
-    Wraps `POST /v1/tags/`.
-
-    - `parent_id`: UUID of a parent object or user folder (`prsFolder`) in the objects or tags branch.
-    - `value_type_code`: 0 int | 1 float | 2 string | 3 discrete | 4 json | 5 table | 6 video stream.
+    Тип — value_type_code: 0 целое, 1 вещественное, 2 строка, 3 дискретное, 4 json, 5 таблица, 6 видео.
+    Единицы — measure_units (атрибут prsMeasureUnits), например rpm.
+    Значимое отклонение — max_line_dev (атрибут prsMaxLineDev). Атрибута prsDeviation нет:
+    если он всё же передан в attrs, число переносится в prsMaxLineDev, в ответе будет warnings.
+    link_to_default_storage=true привязывает тег к хранилищу с prsDefault=true.
+    Если storage_link не удался, тег уже есть в data.id: привяжите этот id, не создавайте тег снова.
+    Дерево объектов с тегами на любом уровне — peresvet_apply_hierarchy, не серия отдельных вызовов.
     """
-    attributes: dict[str, Any] = {"cn": cn, "prsValueTypeCode": value_type_code}
-    if description is not None:
-        attributes["description"] = description
-    if default_value is not None:
-        attributes["prsDefaultValue"] = default_value
-    if measure_units is not None:
-        attributes["prsMeasureUnits"] = measure_units
-    if attrs:
-        attributes.update(attrs)
+    attributes, warnings = tag_attributes(
+        cn=cn,
+        value_type_code=value_type_code,
+        description=description,
+        default_value=default_value,
+        measure_units=measure_units,
+        max_line_dev=max_line_dev,
+        prs_step=prs_step,
+        prs_update=prs_update,
+        prs_active=prs_active,
+        attrs=attrs,
+    )
     payload: dict[str, Any] = {"parentId": parent_id, "attributes": attributes}
-    return await _request("POST", "/v1/tags/", json_body=payload)
+    result = await _request("POST", "/v1/tags/", json_body=payload)
+    if warnings:
+        result["warnings"] = warnings
+    if link_to_default_storage or data_storage_id:
+        tag_id = extract_created_id(result)
+        if not tag_id:
+            result["storage_link"] = {
+                "ok": False,
+                "error": "Тег не создан, привязка не отправлена.",
+                "linked": [],
+                "already_linked": [],
+            }
+        else:
+            result["storage_link"] = await _link_tags_to_datastorage([tag_id], data_storage_id)
+            if not result["storage_link"].get("ok"):
+                result.setdefault("warnings", []).append(
+                    "Тег создан, но не привязан к хранилищу. "
+                    f"Вызовите peresvet_tags_link_datastorage с id {tag_id}. Не создавайте тег повторно."
+                )
+    return result
 
 
 @mcp.tool
 async def peresvet_apply_hierarchy(
     *,
-    root_parent_id: str,
-    tree: list[dict[str, Any]],
-    idempotent: bool = True,
-    continue_on_error: bool = True,
+    root_parent_id: Annotated[str, Field(description="UUID объекта или папки, внутри которой создаётся дерево. Корень ветки объектов — не передаётся именем: нужен id.")],
+    tree: Annotated[list[dict[str, Any]], Field(description="Дерево объектов любой глубины, обычный список словарей без вложенной JSON-схемы. children — вложенные объекты того же вида, tags — теги этого объекта. У тега: cn, value_type_code (0 целое, 1 вещественное), measure_units, max_line_dev — значимое отклонение (prsMaxLineDev, не prsDeviation).")],
+    idempotent: Annotated[bool, Field(description="true — узел с тем же именем у того же родителя не создаётся снова. Заданные единицы и значимое отклонение дописываются.")] = True,
+    continue_on_error: Annotated[bool, Field(description="true — ошибка одного узла не останавливает остальные.")] = True,
+    link_to_default_storage: Annotated[bool, Field(description="true (по умолчанию) — все теги дерева одним запросом привязываются к хранилищу с prsDefault=true. Без привязки история не пишется. Уже привязанные пропускаются: повтор стёр бы историю.")] = True,
+    data_storage_id: Annotated[str | None, Field(description="UUID другого хранилища вместо хранилища по умолчанию.")] = None,
 ) -> dict[str, Any]:
-    """Create objects (and optional tags) from a nested tree definition.
+    """Создать дерево объектов любой глубины и их теги одним вызовом.
 
-    This tool is designed for LLMs to avoid hierarchy mistakes with `parentId` / `base`.
+    У каждого объекта свои children (вложенные объекты) и свои tags.
+    Теги можно повесить на объект любого уровня. Пример:
 
-    Input format (`tree`) is a list of nodes:
+    tree = [{"cn": "Площадка", "tags": [
+        {"cn": "Температура", "value_type_code": 1, "measure_units": "°C", "max_line_dev": 0.1}
+      ], "children": [{"cn": "Установка", "children": [{"cn": "Насос", "tags": [
+        {"cn": "Давление", "value_type_code": 1, "measure_units": "bar", "max_line_dev": 0.1},
+        {"cn": "Состояние", "value_type_code": 0}
+      ]}]}]}]
 
-    - **Object node**
-      - `cn` (str, required)
-      - `description` (str, optional)
-      - `attrs` (dict, optional) extra object attributes
-      - `tags` (list, optional): each tag is `{cn, description?, value_type_code?, default_value?, measure_units?, attrs?}`
-      - `children` (list, optional): nested object nodes
-
-    Behavior:
-    - Objects are created under `root_parent_id` (and then under created parents).
-      `root_parent_id` may be a user folder id (`prsFolder`) in the objects branch.
-    - Tags are created under the object they belong to (using tag `parentId`).
-      The payload shape is unchanged.
-    - If `idempotent=true`, the tool tries to re-use existing children with the same `cn`
-      under the same parent (scope=1) instead of creating duplicates.
+    value_type_code: 0 целое, 1 вещественное, 2 строка, 3 дискретное, 4 json, 5 таблица, 6 видео.
+    max_line_dev — значимое отклонение, атрибут prsMaxLineDev. Атрибута prsDeviation нет.
+    link_to_default_storage по умолчанию true.
+    idempotent=true повторяет вызов без дублей и дописывает отклонение, если его не было.
     """
+
+    try:
+        tree = [coerce_hierarchy_node(node) for node in tree]
+    except ValidationError as ex:
+        return {
+            "ok": False,
+            "status": 422,
+            "url": "",
+            "data": {"errors": [{"error": str(ex)}], "created_objects": [], "created_tags": [], "reused": []},
+        }
 
     created_objects: list[dict[str, Any]] = []
     created_tags: list[dict[str, Any]] = []
     reused: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    tag_ids: list[str] = []
+
+    async def _apply_tag(tag: Any, obj_id: str, tag_path: str) -> None:
+        if not isinstance(tag, dict):
+            errors.append({"kind": "tag", "path": tag_path, "error": "tag must be an object"})
+            return
+        tcn = tag.get("cn")
+        if not isinstance(tcn, str) or not tcn.strip():
+            errors.append({"kind": "tag", "path": tag_path, "error": "tag.cn is required"})
+            return
+        raw_type = tag.get("value_type_code", 1)
+        try:
+            value_type_code = int(raw_type)
+        except (TypeError, ValueError):
+            errors.append({"kind": "tag", "path": tag_path, "error": "tag.value_type_code must be an int"})
+            return
+        attrs = tag.get("attrs") if isinstance(tag.get("attrs"), dict) else None
+        tag_id: str | None = None
+        if idempotent:
+            tag_id = await _find_child_by_cn("tags", parent_id=obj_id, cn=tcn)
+        if tag_id:
+            reused.append({"kind": "tag", "path": tag_path, "id": tag_id, "cn": tcn, "parent_id": obj_id})
+            patch, attr_warnings = tag_update_attributes(
+                measure_units=tag.get("measure_units"),
+                max_line_dev=tag.get("max_line_dev"),
+                prs_step=tag.get("prs_step"),
+                prs_update=tag.get("prs_update"),
+                attrs=attrs,
+            )
+            warnings.extend(f"{tag_path}: {item}" for item in attr_warnings)
+            if patch:
+                resp = await _request(
+                    "PUT",
+                    "/v1/tags/",
+                    json_body={"id": tag_id, "attributes": patch},
+                )
+                if not resp.get("ok"):
+                    errors.append({"kind": "tag", "path": tag_path, "cn": tcn, "parent_id": obj_id, "resp": resp})
+                    if not continue_on_error:
+                        return
+        else:
+            attributes, attr_warnings = tag_attributes(
+                cn=tcn,
+                value_type_code=value_type_code,
+                description=tag.get("description"),
+                default_value=tag.get("default_value"),
+                measure_units=tag.get("measure_units"),
+                max_line_dev=tag.get("max_line_dev"),
+                prs_step=tag.get("prs_step"),
+                prs_update=tag.get("prs_update"),
+                attrs=attrs,
+            )
+            warnings.extend(f"{tag_path}: {item}" for item in attr_warnings)
+            resp = await _request(
+                "POST",
+                "/v1/tags/",
+                json_body={"parentId": obj_id, "attributes": attributes},
+            )
+            tag_id = extract_created_id(resp)
+            if not tag_id:
+                errors.append({"kind": "tag", "path": tag_path, "cn": tcn, "parent_id": obj_id, "resp": resp})
+                return
+            created_tags.append({"path": tag_path, "id": tag_id, "cn": tcn, "parent_id": obj_id})
+        tag_ids.append(tag_id)
 
     async def _apply_object_node(node: dict[str, Any], parent_id: str, path: str) -> str | None:
         cn = node.get("cn")
@@ -392,66 +627,68 @@ async def peresvet_apply_hierarchy(
                 return None
             created_objects.append({"path": path, "id": obj_id, "cn": cn, "parent_id": parent_id})
 
-        # tags under this object
-        for i, tag in enumerate(node.get("tags") or []):
-            if not isinstance(tag, dict):
-                errors.append({"kind": "tag", "path": f"{path}.tags[{i}]", "error": "tag must be an object"})
-                if not continue_on_error:
+        tags = list(enumerate(node.get("tags") or []))
+
+        async def _one_tag(index: int, tag: Any) -> None:
+            await _apply_tag(tag, obj_id, f"{path}.tags[{index}]")
+
+        if continue_on_error:
+            if tags:
+                await asyncio.gather(*(_one_tag(index, tag) for index, tag in tags))
+        else:
+            for index, tag in tags:
+                before = len(errors)
+                await _one_tag(index, tag)
+                if len(errors) > before:
                     return obj_id
-                continue
-            tcn = tag.get("cn")
-            if not isinstance(tcn, str) or not tcn.strip():
-                errors.append({"kind": "tag", "path": f"{path}.tags[{i}]", "error": "tag.cn is required"})
-                if not continue_on_error:
-                    return obj_id
-                continue
 
-            tag_id: str | None = None
-            if idempotent:
-                tag_id = await _find_child_by_cn("tags", parent_id=obj_id, cn=tcn)
-                if tag_id:
-                    reused.append({"kind": "tag", "path": f"{path}.tags[{i}]", "id": tag_id, "cn": tcn, "parent_id": obj_id})
+        children = list(enumerate(node.get("children") or []))
 
-            if not tag_id:
-                resp = await peresvet_tag_create(
-                    cn=tcn,
-                    parent_id=obj_id,
-                    description=tag.get("description"),
-                    value_type_code=int(tag.get("value_type_code", 1)),
-                    default_value=tag.get("default_value"),
-                    measure_units=tag.get("measure_units"),
-                    attrs=tag.get("attrs") if isinstance(tag.get("attrs"), dict) else None,
-                )
-                tag_id = extract_created_id(resp)
-                if not tag_id:
-                    errors.append({"kind": "tag", "path": f"{path}.tags[{i}]", "cn": tcn, "parent_id": obj_id, "resp": resp})
-                    if not continue_on_error:
-                        return obj_id
-                    continue
-                created_tags.append({"path": f"{path}.tags[{i}]", "id": tag_id, "cn": tcn, "parent_id": obj_id})
-
-        # children
-        for i, child in enumerate(node.get("children") or []):
+        async def _one_child(index: int, child: Any) -> str | None:
             if not isinstance(child, dict):
-                errors.append({"kind": "object", "path": f"{path}.children[{i}]", "error": "child must be an object"})
-                if not continue_on_error:
+                errors.append({
+                    "kind": "object",
+                    "path": f"{path}.children[{index}]",
+                    "error": "child must be an object",
+                })
+                return None
+            return await _apply_object_node(child, obj_id, f"{path}.children[{index}]")
+
+        if continue_on_error:
+            if children:
+                await asyncio.gather(*(_one_child(index, child) for index, child in children))
+        else:
+            for index, child in children:
+                child_id = await _one_child(index, child)
+                if child_id is None:
                     return obj_id
-                continue
-            child_id = await _apply_object_node(child, obj_id, f"{path}.children[{i}]")
-            if child_id is None and not continue_on_error:
-                return obj_id
 
         return obj_id
 
-    for i, node in enumerate(tree):
+    async def _one_root(index: int, node: Any) -> None:
         if not isinstance(node, dict):
-            errors.append({"kind": "object", "path": f"tree[{i}]", "error": "node must be an object"})
-            if not continue_on_error:
+            errors.append({"kind": "object", "path": f"tree[{index}]", "error": "node must be an object"})
+            return
+        await _apply_object_node(node, root_parent_id, f"tree[{index}]")
+
+    if continue_on_error:
+        if tree:
+            await asyncio.gather(*(_one_root(index, node) for index, node in enumerate(tree)))
+    else:
+        for index, node in enumerate(tree):
+            await _one_root(index, node)
+            if errors:
                 break
-            continue
-        await _apply_object_node(node, root_parent_id, f"tree[{i}]")
-        if errors and not continue_on_error:
-            break
+
+    storage_link = None
+    if (link_to_default_storage or data_storage_id) and tag_ids:
+        storage_link = await _link_tags_to_datastorage(tag_ids, data_storage_id)
+        if not storage_link.get("ok"):
+            errors.append({
+                "kind": "storage_link",
+                "error": storage_link.get("error"),
+                "detail": storage_link,
+            })
 
     ok = len(errors) == 0
     return {
@@ -463,15 +700,237 @@ async def peresvet_apply_hierarchy(
             "created_tags": created_tags,
             "reused": reused,
             "errors": errors,
+            "warnings": warnings,
+            "storage_link": storage_link,
         },
     }
 
 
 @mcp.tool
-async def peresvet_crud_read(entity: CrudEntity, query: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Read entities via `/v1/<entity>/` using normal query params.
+async def peresvet_tags_link_datastorage(
+    *,
+    tag_ids: list[str],
+    data_storage_id: str | None = None,
+) -> dict[str, Any]:
+    """Link tags to one data storage in a single request.
 
-    If `query` is omitted, an empty filter `{}` is used.
+    Creating a tag does not store history. Call this once with every tag id
+    that must be stored. Omit `data_storage_id` to use the default storage
+    (`prsDefault=true`).
+
+    Tags already linked to that storage are skipped. Linking a tag again
+    recreates its PostgreSQL table and erases history, so do not retry with
+    ids that are already in `already_linked`.
+    """
+    link = await _link_tags_to_datastorage(tag_ids, data_storage_id)
+    return {
+        "ok": bool(link.get("ok")),
+        "status": link.get("status") or (200 if link.get("ok") else 404),
+        "url": "",
+        "data": link,
+    }
+
+
+_COPY_ENTITIES = frozenset({"objects", "tags", "alerts", "methods", "connectors"})
+
+
+@mcp.tool
+async def peresvet_node_read(
+    entity: Annotated[CrudEntity, Field(description="Ветка: objects, tags, alerts, methods, connectors, schedules, dataStorages.")],
+    *,
+    id: Annotated[str | list[str] | None, Field(description="UUID узла или список. Если задан, base, scope и filter не применяются.")] = None,
+    base: Annotated[str | None, Field(description="Откуда искать: UUID, prs (вся модель) или корень ветки objects, tags, connectors, schedules, dataStorages, methods.")] = None,
+    scope: Annotated[int, Field(description="0 — сам base, 1 — прямые потомки, 2 — всё поддерево. Узел внутри папки виден родителю папки только при scope=2.")] = 1,
+    filter: Annotated[dict[str, list[Any]] | None, Field(description="Отбор: {атрибут: [значения]}. Значения одного атрибута — ИЛИ, разные атрибуты — И. Звёздочка в значении заменяет любые символы: {\"cn\": [\"Насос*\"]}.")] = None,
+    attributes: Annotated[list[str] | None, Field(description="Какие атрибуты вернуть. По умолчанию платформа отдаёт cn. * — все. Значения приходят списками строк, как в LDAP: prsActive это [\"TRUE\"], prsValueTypeCode это [\"1\"]. Нет атрибута — [null].")] = None,
+    hierarchy: Annotated[bool, Field(description="Вместе со scope=2 вернуть дерево: у узла есть children.")] = False,
+    get_parent: Annotated[bool, Field(description="Добавить каждому узлу parentId. У корня ветки parentId равен null.")] = False,
+    deref: Annotated[bool, Field(description="Раскрывать LDAP-ссылки. Обычно true.")] = True,
+    get_linked_tags: Annotated[bool | None, Field(description="Для dataStorages: вернуть привязанные теги.")] = None,
+    get_linked_alerts: Annotated[bool | None, Field(description="Для dataStorages: вернуть привязанные тревоги.")] = None,
+) -> dict[str, Any]:
+    """Прочитать узлы ветки. GET /v1/<entity>/.
+
+    Без параметров — прямые потомки корня этой ветки. Теги объектов так не видны:
+    они лежат под объектами. Искать по всей модели: base=prs, scope=2.
+    Найти ребёнка по имени: base=<id родителя>, scope=1, filter={\"cn\": [\"Имя\"]}.
+    Общие атрибуты: cn, description, prsActive, prsIndex, prsDefault, prsEntityTypeCode, prsJsonConfigString.
+    У тега ещё prsValueTypeCode, prsMeasureUnits, prsMaxLineDev (значимое отклонение), prsStep, prsUpdate.
+    Создать дерево — peresvet_apply_hierarchy. Изменить — peresvet_node_update.
+    Перенести — peresvet_node_move. Копировать — peresvet_node_copy. Удалить — peresvet_node_delete.
+    """
+    query: dict[str, Any] = {
+        "scope": scope,
+        "hierarchy": hierarchy,
+        "getParent": get_parent,
+        "deref": deref,
+    }
+    if id is not None:
+        query["id"] = id
+    if base is not None:
+        query["base"] = base
+    if filter is not None:
+        query["filter"] = filter
+    if attributes is not None:
+        query["attributes"] = attributes
+    if get_linked_tags is not None:
+        query["getLinkedTags"] = get_linked_tags
+    if get_linked_alerts is not None:
+        query["getLinkedAlerts"] = get_linked_alerts
+    return await _request("GET", f"/v1/{entity}/", params=crud_query_to_params(query))
+
+
+@mcp.tool
+async def peresvet_node_update(
+    entity: Annotated[CrudEntity, Field(description="Ветка узла: objects, tags, alerts, methods, connectors, schedules, dataStorages.")],
+    node_id: Annotated[str, Field(description="UUID изменяемого узла.")],
+    *,
+    cn: Annotated[str | None, Field(description="Новое имя. Уникально среди соседей.")] = None,
+    description: Annotated[str | None, Field(description="Новое описание.")] = None,
+    prs_active: Annotated[bool | None, Field(description="prsActive. false выключает узел. Потомки не меняются.")] = None,
+    prs_default: Annotated[bool | None, Field(description="prsDefault. true делает узел узлом по умолчанию. Прежний признак у соседа сам не снимается.")] = None,
+    prs_index: Annotated[int | None, Field(description="prsIndex, порядок среди соседей.")] = None,
+    prs_entity_type_code: Annotated[int | None, Field(description="prsEntityTypeCode. Смысл зависит от ветки: тип хранилища, тип метода, камера среди коннекторов.")] = None,
+    value_type_code: Annotated[int | None, Field(description="Только тег. prsValueTypeCode: 0 целое, 1 вещественное, 2 строка, 3 дискретное, 4 json, 5 таблица, 6 видео.")] = None,
+    measure_units: Annotated[str | None, Field(description="Только тег. Единицы, prsMeasureUnits.")] = None,
+    max_line_dev: Annotated[float | None, Field(description="Только тег. Значимое отклонение, prsMaxLineDev. Не prsDeviation.")] = None,
+    prs_step: Annotated[bool | None, Field(description="Только тег. Шаговый тег, prsStep.")] = None,
+    prs_update: Annotated[bool | None, Field(description="Только тег. prsUpdate.")] = None,
+    default_value: Annotated[Any | None, Field(description="Только тег. prsDefaultValue.")] = None,
+    attrs: Annotated[dict[str, Any] | None, Field(description="Прочие атрибуты, которые нужно записать. Перенос узла — отдельная команда peresvet_node_move.")] = None,
+) -> dict[str, Any]:
+    """Изменить атрибуты узла. PUT /v1/<entity>/. Передаются только заданные поля.
+
+    Перенос к другому родителю здесь не делается: peresvet_node_move.
+    Ответ платформы 202. prsActive меняется только у самого узла.
+    """
+    tag_fields = {
+        "value_type_code": value_type_code,
+        "measure_units": measure_units,
+        "max_line_dev": max_line_dev,
+        "prs_step": prs_step,
+        "prs_update": prs_update,
+        "default_value": default_value,
+    }
+    if entity != "tags" and any(value is not None for value in tag_fields.values()):
+        names = ", ".join(name for name, value in tag_fields.items() if value is not None)
+        return {
+            "ok": False,
+            "status": 422,
+            "url": "",
+            "data": {"error": f"Поля {names} есть только у тега."},
+        }
+    body, warnings = node_update_body(
+        node_id=node_id,
+        cn=cn,
+        description=description,
+        prs_active=prs_active,
+        prs_default=prs_default,
+        prs_index=prs_index,
+        prs_entity_type_code=prs_entity_type_code,
+        value_type_code=value_type_code,
+        measure_units=measure_units,
+        max_line_dev=max_line_dev,
+        prs_step=prs_step,
+        prs_update=prs_update,
+        default_value=default_value,
+        attrs=attrs,
+    )
+    if set(body) == {"id"}:
+        return {
+            "ok": False,
+            "status": 422,
+            "url": "",
+            "data": {"error": "Не задано ни одного поля. Для переноса используйте peresvet_node_move."},
+        }
+    result = await _request("PUT", f"/v1/{entity}/", json_body=body)
+    if warnings:
+        result["warnings"] = warnings
+    return result
+
+
+@mcp.tool
+async def peresvet_node_move(
+    entity: Annotated[CrudEntity, Field(description="Ветка узла: objects, tags, alerts, methods, connectors, schedules, dataStorages.")],
+    node_id: Annotated[str, Field(description="UUID переносимого узла.")],
+    parent_id: Annotated[str, Field(description="Новый родитель: UUID узла или папки, либо короткое имя корня ветки — cn узла прямо под cn=prs. Имена корней задают подключённые сервисы.")],
+) -> dict[str, Any]:
+    """Перенести узел вместе со всем поддеревом. PUT /v1/<entity>/ с id и parentId.
+
+    Объект уносит свои теги, тревоги и методы. Тег уносит тревоги и методы.
+    Перенос внутрь собственной ветки платформа отклоняет.
+    Атрибуты этим вызовом не меняются.
+    """
+    return await _request(
+        "PUT",
+        f"/v1/{entity}/",
+        json_body={"id": node_id, "parentId": parent_id},
+    )
+
+
+@mcp.tool
+async def peresvet_node_copy(
+    entity: Annotated[Literal["objects", "tags", "alerts", "methods", "connectors"], Field(description="Что копировать. Расписания и хранилища этой командой не копируются.")],
+    source_id: Annotated[str, Field(description="UUID копируемого узла.")],
+    parent_id: Annotated[str | None, Field(description="Куда положить копию: UUID родителя или имя корня ветки. Для коннектора не используется.")] = None,
+    cn: Annotated[str | None, Field(description="Имя копии. Если такое имя уже есть, платформа добавит «(копия)», «(копия 2)».")] = None,
+    attributes: Annotated[dict[str, Any] | None, Field(description="Прочие атрибуты корня копии.")] = None,
+    copy_linked_tags: Annotated[bool, Field(description="Только коннектор: копировать привязки тегов. У объекта и тега привязки к хранилищам сохраняются сами, привязки к коннекторам — нет.")] = False,
+) -> dict[str, Any]:
+    """Скопировать узел вместе со всеми потомками.
+
+    Объекты, теги, тревоги, методы: POST /v1/<entity>/copy.
+    Коннектор: POST /v1/connectors/ с sourceId.
+    Ссылки внутри копии указывают на новые узлы. Ссылки наружу ветки остаются.
+    Копия тега привязана к тем же хранилищам. К коннекторам копия не привязана.
+    """
+    if entity not in _COPY_ENTITIES:
+        return {
+            "ok": False,
+            "status": 422,
+            "url": "",
+            "data": {"error": "Копирование есть у objects, tags, alerts, methods и connectors."},
+        }
+    if entity == "connectors":
+        return await _request(
+            "POST",
+            "/v1/connectors/",
+            json_body=copy_payload(
+                source_id=source_id,
+                cn=cn,
+                attributes=attributes,
+                extra={"copyLinkedTags": copy_linked_tags},
+            ),
+        )
+    if not parent_id:
+        return {
+            "ok": False,
+            "status": 422,
+            "url": "",
+            "data": {"error": "Для копирования нужен parent_id."},
+        }
+    return await _request(
+        "POST",
+        f"/v1/{entity}/copy",
+        json_body=copy_payload(source_id=source_id, parent_id=parent_id, cn=cn, attributes=attributes),
+    )
+
+
+@mcp.tool
+async def peresvet_node_delete(
+    entity: Annotated[CrudEntity, Field(description="Ветка узла: objects, tags, alerts, methods, connectors, schedules, dataStorages.")],
+    node_id: Annotated[str | list[str], Field(description="UUID узла или список. Узел удаляется вместе со всеми потомками: объект уносит теги, тревоги и методы.")],
+) -> dict[str, Any]:
+    """Удалить узел и всё его поддерево. DELETE /v1/<entity>/. Ответ платформы 202."""
+    return await _request("DELETE", f"/v1/{entity}/", json_body=node_delete_body(node_id))
+
+
+@mcp.tool
+async def peresvet_crud_read(entity: CrudEntity, query: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Низкоуровневое чтение GET /v1/<entity>/.
+
+    Предпочтительна peresvet_node_read: там расписаны scope, filter и атрибуты.
+    Если query не передан, уходит пустой фильтр.
     """
     q = query or {}
     params = crud_query_to_params(q)
@@ -480,25 +939,30 @@ async def peresvet_crud_read(entity: CrudEntity, query: dict[str, Any] | None = 
 
 @mcp.tool
 async def peresvet_crud_create(entity: CrudEntity, payload: dict[str, Any]) -> dict[str, Any]:
-    """Low-level create via POST `/v1/<entity>/`.
+    """Низкоуровневое создание POST /v1/<entity>/.
 
-    Prefer the typed helpers for hierarchy entities:
-    - `peresvet_object_create` / `peresvet_tag_create` / `peresvet_alert_create`
-    - `peresvet_connector_create` / `peresvet_schedule_create`
-    - or `peresvet_apply_hierarchy` to create whole trees safely.
+    Для объектов и тегов используйте peresvet_object_create, peresvet_tag_create
+    или peresvet_apply_hierarchy. Значимое отклонение — поле max_line_dev
+    (атрибут prsMaxLineDev). Атрибута prsDeviation нет.
+    Изменение, перенос, копирование и удаление — peresvet_node_update,
+    peresvet_node_move, peresvet_node_copy, peresvet_node_delete.
     """
     return await _request("POST", f"/v1/{entity}/", json_body=payload)
 
 
 @mcp.tool
 async def peresvet_crud_update(entity: CrudEntity, payload: dict[str, Any]) -> dict[str, Any]:
-    """Low-level update via PUT `/v1/<entity>/`."""
+    """Низкоуровневое изменение PUT /v1/<entity>/.
+
+    Обычное изменение полей — peresvet_node_update.
+    Перенос поддерева — peresvet_node_move: в теле id и parentId.
+    """
     return await _request("PUT", f"/v1/{entity}/", json_body=payload)
 
 
 @mcp.tool
 async def peresvet_crud_delete(entity: CrudEntity, payload: dict[str, Any]) -> dict[str, Any]:
-    """Low-level delete via DELETE `/v1/<entity>/`."""
+    """Низкоуровневое удаление DELETE /v1/<entity>/. Обычное удаление — peresvet_node_delete."""
     return await _request("DELETE", f"/v1/{entity}/", json_body=payload)
 
 
@@ -690,15 +1154,20 @@ async def peresvet_write_action_create(
 
 
 @mcp.tool
-async def peresvet_method_copy(*, source_id: str, parent_id: str) -> dict[str, Any]:
-    """Copy an existing method to a new tag/alert parent.
+async def peresvet_method_copy(
+    *,
+    source_id: str,
+    parent_id: str,
+    cn: str | None = None,
+) -> dict[str, Any]:
+    """Скопировать метод к другому тегу или тревоге. POST /v1/methods/copy.
 
-    Wraps `POST /v1/methods/copy`.
+    Общая команда — peresvet_node_copy. cn — имя копии.
     """
     return await _request(
         "POST",
         "/v1/methods/copy",
-        json_body=copy_payload(source_id=source_id, parent_id=parent_id),
+        json_body=copy_payload(source_id=source_id, parent_id=parent_id, cn=cn),
     )
 
 
@@ -951,17 +1420,19 @@ async def peresvet_object_copy(
     *,
     source_id: str,
     parent_id: str,
+    cn: str | None = None,
     attributes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Copy an object and its subtree (tags, alerts, methods).
+    """Скопировать объект со всем поддеревом. POST /v1/objects/copy.
 
-    Wraps `POST /v1/objects/copy`. Internal references are rewritten;
-    references to nodes outside the copied subtree are kept.
+    Общая команда — peresvet_node_copy. cn — имя копии.
+    Ссылки внутри копии переписываются на новые узлы. Привязки к хранилищам
+    сохраняются, привязки к коннекторам — нет.
     """
     return await _request(
         "POST",
         "/v1/objects/copy",
-        json_body=copy_payload(source_id=source_id, parent_id=parent_id, attributes=attributes),
+        json_body=copy_payload(source_id=source_id, parent_id=parent_id, cn=cn, attributes=attributes),
     )
 
 
@@ -970,16 +1441,17 @@ async def peresvet_tag_copy(
     *,
     source_id: str,
     parent_id: str,
+    cn: str | None = None,
     attributes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Copy a tag (and attached alerts/methods) under a new parent.
+    """Скопировать тег вместе с тревогами и методами. POST /v1/tags/copy.
 
-    Wraps `POST /v1/tags/copy`.
+    Общая команда — peresvet_node_copy. cn — имя копии.
     """
     return await _request(
         "POST",
         "/v1/tags/copy",
-        json_body=copy_payload(source_id=source_id, parent_id=parent_id, attributes=attributes),
+        json_body=copy_payload(source_id=source_id, parent_id=parent_id, cn=cn, attributes=attributes),
     )
 
 
@@ -988,16 +1460,17 @@ async def peresvet_alert_copy(
     *,
     source_id: str,
     parent_id: str,
+    cn: str | None = None,
     attributes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Copy an alert to another tag parent.
+    """Скопировать тревогу на другой тег. POST /v1/alerts/copy.
 
-    Wraps `POST /v1/alerts/copy`.
+    Общая команда — peresvet_node_copy. cn — имя копии.
     """
     return await _request(
         "POST",
         "/v1/alerts/copy",
-        json_body=copy_payload(source_id=source_id, parent_id=parent_id, attributes=attributes),
+        json_body=copy_payload(source_id=source_id, parent_id=parent_id, cn=cn, attributes=attributes),
     )
 
 
@@ -1168,18 +1641,21 @@ async def peresvet_connector_update(
 async def peresvet_connector_copy(
     *,
     source_id: str,
+    cn: str | None = None,
     copy_linked_tags: bool = False,
     attributes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Copy a connector. Optionally copy tag links.
+    """Скопировать коннектор. POST /v1/connectors/ с sourceId.
 
-    Wraps `POST /v1/connectors/` with `sourceId` (there is no `/copy` route).
+    Общая команда — peresvet_node_copy. Отдельного адреса /copy у коннектора нет.
+    copy_linked_tags=true копирует привязки тегов.
     """
     return await _request(
         "POST",
         "/v1/connectors/",
         json_body=copy_payload(
             source_id=source_id,
+            cn=cn,
             attributes=attributes,
             extra={"copyLinkedTags": copy_linked_tags},
         ),

@@ -79,7 +79,7 @@ class TagCreate(svc.NodeCreate):
     @field_validator("parentId")
     @classmethod
     def validate_parent_id(cls, v):
-        return svc.valid_uuid(v)
+        return svc.valid_parent_ref(v)
 
 class TagRead(svc.NodeRead):
     pass
@@ -87,10 +87,15 @@ class TagRead(svc.NodeRead):
 class TagUpdate(svc.NodeUpdate):
     attributes: TagCreateAttributes = Field({}, title="Атрибуты узла")
 
-    @field_validator("parentId", "id")
+    @field_validator("id")
     @classmethod
-    def validate_ids(cls, v):
+    def validate_id(cls, v):
         return svc.valid_uuid(v)
+
+    @field_validator("parentId")
+    @classmethod
+    def validate_parent_id(cls, v):
+        return svc.valid_parent_ref(v)
 
 class TagCopy(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
@@ -99,10 +104,15 @@ class TagCopy(BaseModel):
     parentId: str = Field(title="Id родителя для новой копии")
     attributes: dict | None = Field(None, title="Необязательные атрибуты корня копии (например cn).")
 
-    @field_validator("sourceId", "parentId")
+    @field_validator("sourceId")
     @classmethod
-    def validate_copy_ids(cls, v: str) -> str:
+    def validate_copy_source(cls, v: str) -> str:
         return svc.valid_uuid(v)
+
+    @field_validator("parentId")
+    @classmethod
+    def validate_copy_parent(cls, v: str) -> str:
+        return svc.valid_parent_ref(v)
 
 class TagsAPICRUD(svc.APICRUDSvc):
     """Сервис работы с тегами в иерархии.

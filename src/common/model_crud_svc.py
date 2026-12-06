@@ -223,9 +223,9 @@ class ModelCRUDSvc(Svc):
         self._logger.debug(f"Обновление узла {id}...")
 
         new_parent = mes.get("parentId")
-        if new_parent in ("objects", "tags", "connectors", "schedules", "dataStorages"):
-            from src.common.hierarchy_folders import resolve_folder_parent_id
+        from src.common.hierarchy_folders import bare_root_name, resolve_folder_parent_id
 
+        if bare_root_name(new_parent if isinstance(new_parent, str) else None):
             resolved, resolve_error = await resolve_folder_parent_id(self._hierarchy, new_parent)
             if resolve_error:
                 self._logger.error(f"{self._config.svc_name} :: {resolve_error}")
@@ -613,8 +613,11 @@ class ModelCRUDSvc(Svc):
                 UUID(mes_data["base"])
             except Exception:
                 base_name = mes_data["base"]
-                if base_name in ("objects", "tags", "connectors", "schedules", "dataStorages", "methods"):
-                    base_name = f"cn={base_name},cn=prs"
+                from src.common.hierarchy_folders import bare_root_name
+
+                root_name = bare_root_name(base_name)
+                if root_name:
+                    base_name = f"cn={root_name},cn=prs"
                 node_id = await self._hierarchy.get_node_id(base_name)
                 if node_id:
                     mes_data["base"] = node_id

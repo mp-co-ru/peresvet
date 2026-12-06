@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 ROOT_NAMES = ("objects", "tags", "connectors", "schedules", "dataStorages", "methods")
 
@@ -123,6 +124,24 @@ def node_ref_error(node_ref: str | None) -> str | None:
     return None
 
 
+def bare_root_name(value: str | None) -> str | None:
+    """Короткое имя корня ветки: не UUID и не DN.
+
+    Каталог сервисов здесь не нужен. Корень — узел ``cn=<имя>,cn=prs``,
+    и это имя приносит сервис, который к платформе подключили.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or node_ref_error(text):
+        return None
+    try:
+        UUID(text)
+    except ValueError:
+        return text
+    return None
+
+
 def folder_ldap_attributes(raw: dict | None, *, creating: bool) -> dict:
     """Атрибуты папки для LDAP. objectClass выставляется только при создании."""
     source = dict(raw or {})
@@ -219,11 +238,13 @@ async def resolve_folder_parent_id(hierarchy, parent_ref: str | None) -> tuple[s
     """Имя корня или UUID -> id узла. Второе значение — текст ошибки."""
     if parent_ref in (None, ""):
         return None, "Укажите родителя папки."
-    if parent_ref in ROOT_NAMES:
-        node_id = await hierarchy.get_node_id(f"cn={parent_ref},cn=prs")
-        if not node_id:
-            return None, f"Корень {parent_ref} не найден."
-        return node_id, None
+    root_name = bare_root_name(str(parent_ref))
+    get_node_id = getattr(hierarchy, "get_node_id", None)
+    if root_name and get_node_id is not None:
+        node_id = await get_node_id(f"cn={root_name},cn=prs")
+        if node_id:
+            return node_id, None
+        # Имени нет среди узлов cn=<имя>,cn=prs: это id узла, не корень.
     ref_error = node_ref_error(str(parent_ref))
     if ref_error:
         return None, ref_error
