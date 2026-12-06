@@ -101,10 +101,20 @@ Service accounts → Add service account token, см.
   ``peresvet_object_create`` — объекты;
 * ``peresvet_tags_list``, ``peresvet_tags_tree``, ``peresvet_tag_create`` —
   теги;
+* ``peresvet_tags_link_datastorage`` — привязать список тегов к хранилищу
+  одним запросом. Без ``data_storage_id`` берётся хранилище с
+  ``prsDefault=true``. Уже привязанные теги пропускаются;
 * ``peresvet_object_get_child_id``, ``peresvet_tag_get_child_id`` —
   найти идентификатор дочернего объекта или тега по имени;
 * ``peresvet_apply_hierarchy`` — создать дерево объектов и тегов за один
-  вызов, не создавая дубликатов.
+  вызов, не создавая дубликатов. ``link_to_default_storage`` по умолчанию
+  включён: все теги привязываются к хранилищу по умолчанию.
+
+Создание тега не пишет историю: её даёт привязка к хранилищу.
+Значимое отклонение — параметр ``max_line_dev``, атрибут
+``prsMaxLineDev``. Атрибута ``prsDeviation`` нет: неизвестное поле
+платформа отбрасывает, и отклонение не сохраняется. Дерево объектов
+любой глубины вместе с тегами создаётся одним ``peresvet_apply_hierarchy``.
 
 Родителем (``parent_id``, ``root_parent_id``) может быть и пользовательская
 папка.
@@ -118,9 +128,20 @@ Service accounts → Add service account token, см.
 
 **Универсальный доступ**
 
+* ``peresvet_node_read``, ``peresvet_node_update``, ``peresvet_node_move``,
+  ``peresvet_node_copy``, ``peresvet_node_delete`` — чтение, изменение,
+  перенос, копирование и удаление узла вместе с поддеревом.
+  Перенос — смена родителя (``parentId``): UUID или короткое имя корня
+  ветки, то есть ``cn`` узла прямо под ``cn=prs``. Набор корней задают
+  подключённые сервисы. Копируются объекты, теги, тревоги, методы и коннекторы;
 * ``peresvet_crud_read``, ``peresvet_crud_create``, ``peresvet_crud_update``,
-  ``peresvet_crud_delete`` — CRUD для ``objects``, ``tags``, ``alerts``,
-  ``methods``, ``connectors``, ``schedules``, ``dataStorages``.
+  ``peresvet_crud_delete`` — те же операции сырым телом запроса. Для обычной
+  работы с иерархией лучше команды ``peresvet_node_*``.
+
+Вложенные объекты — поле ``children``, теги этого объекта — поле ``tags``.
+Глубина не ограничена, теги допустимы на любом уровне.
+Тип тега — ``value_type_code`` (``0`` целое, ``1`` вещественное),
+единицы — ``measure_units``, значимое отклонение — ``max_line_dev``.
 
 **Копирование**
 

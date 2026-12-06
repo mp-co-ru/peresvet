@@ -49,10 +49,15 @@ class ObjectCopy(BaseModel):
         title="Необязательные атрибуты корня копии (например cn).",
     )
 
-    @field_validator("sourceId", "parentId")
+    @field_validator("sourceId")
     @classmethod
-    def _v_uuid(cls, v: str) -> str:
+    def _v_source(cls, v: str) -> str:
         return svc.valid_uuid(v)
+
+    @field_validator("parentId")
+    @classmethod
+    def _v_parent(cls, v: str) -> str:
+        return svc.valid_parent_ref(v)
 
 class ObjectsAPICRUD(svc.APICRUDSvc):
     """Сервис работы с объектами в иерархии.
