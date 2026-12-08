@@ -906,3 +906,45 @@ def node_delete_body(node_id: str | list[str]) -> dict[str, Any]:
     if isinstance(node_id, str):
         return {"id": [node_id]}
     return {"id": list(node_id)}
+
+
+class TagDataWrite(BaseModel):
+    """Одна запись ``POST /v1/data/``. Корень запроса — ключ ``data``, не ``tags``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tagId: str = Field(description="UUID тега.")
+    data: list[list[Any]] = Field(
+        description=(
+            "Точки [x, y] или [x, y, q]. "
+            "x — время: микросекунды Unix или строка ISO8601. "
+            "y — значение. "
+            "q — код качества: 0 или отсутствие q — хорошее значение; "
+            "1 хорошим качеством не является; "
+            "100 — нет связи платформы с коннектором, "
+            "101 — связь восстановлена, 102 — нет связи коннектора с источником, "
+            "103 — плохие данные источника. "
+            "Короткая точка [y] пишет значение на текущий момент. "
+            "Первый элемент — время, не значение."
+        ),
+    )
+    operation: str | None = Field(
+        None,
+        description="Имя SET-операции интеграционного тега. У обычного тега не передаётся.",
+    )
+    params: dict[str, Any] | None = Field(
+        None,
+        description="Параметры интеграционной операции. У обычного тега не передаются.",
+    )
+
+
+def data_set_body(items: list[Any]) -> dict[str, Any]:
+    """Тело ``POST /v1/data/``: ``{"data": [{"tagId", "data": [[x, y, q]]}]}``."""
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, TagDataWrite):
+            row = item
+        else:
+            row = TagDataWrite.model_validate(item)
+        rows.append(row.model_dump(exclude_none=True))
+    return {"data": rows}

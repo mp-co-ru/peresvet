@@ -128,7 +128,9 @@ def test_mcp_tools_call_http_layer():
             await _unwrap(mcp_server.peresvet_alarm_ack)(alarm_id="a")
             await _unwrap(mcp_server.peresvet_schedule_create)(cn="s", start="2026-01-01T00:00:00")
             await _unwrap(mcp_server.peresvet_data_get)(query={"tagId": "t1"})
-            await _unwrap(mcp_server.peresvet_data_set)(payload={"data": []})
+            await _unwrap(mcp_server.peresvet_data_set)(
+                data=[{"tagId": "t1", "data": [[1733570000000000, 1.5, 0]]}],
+            )
             await _unwrap(mcp_server.peresvet_connector_create)(cn="c")
             await _unwrap(mcp_server.peresvet_connector_update)(connector_id="c1")
             await _unwrap(mcp_server.peresvet_connector_copy)(source_id="c1")
@@ -226,6 +228,9 @@ def test_mcp_tools_call_http_layer():
     assert plain_tag[3]["attributes"]["prsValueTypeCode"] == 1
     assert "prsMaxLineDev" not in plain_tag[3]["attributes"]
     assert not any(item[1] == "/v1/dataStorages/" for item in captured)
+    written = next(item for item in captured if item[0] == "POST" and item[1] == "/v1/data/")
+    assert written[3] == {"data": [{"tagId": "t1", "data": [[1733570000000000, 1.5, 0]]}]}
+    assert "tags" not in written[3]
 
 
 def test_tag_create_writes_deviation_and_links_default_storage_once():
@@ -478,6 +483,22 @@ def test_node_commands_cover_read_update_move_copy_delete():
     assert copied[3]["parentId"] == "shop"
     deleted = next(item for item in captured if item[0] == "DELETE")
     assert deleted[3] == {"id": ["obj-1", "obj-2"]}
+
+
+def test_every_tool_docstring_states_the_request():
+    import ast
+    from pathlib import Path
+
+    source = Path("src/mcp_server/server.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    missing = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.AsyncFunctionDef) or not node.name.startswith("peresvet_"):
+            continue
+        doc = ast.get_docstring(node) or ""
+        if "Тело" not in doc and "Запрос" not in doc:
+            missing.append(node.name)
+    assert missing == []
 
 
 def test_apply_hierarchy_tool_schema_is_not_recursive():
