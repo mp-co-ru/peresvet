@@ -8,7 +8,7 @@ Authorization: No Auth
 	"data":[{
 	    "tagId":"<id_of_a_tag>",
 	    "data": [
-	        ["value", "<time_stamp>", 100]
+	        [1733570000000000, 12.5, 0]
 	    ]
 	}]
 }

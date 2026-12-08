@@ -95,6 +95,10 @@ Service accounts → Add service account token, см.
 Инструменты
 -----------
 
+У каждого инструмента в описании есть строка ``Тело:`` или ``Запрос:``
+с формой JSON или query, которая реально уходит в API. Неизвестные ключи
+платформа отбрасывает или отвечает 422.
+
 **Модель: объекты и теги**
 
 * ``peresvet_objects_list``, ``peresvet_objects_tree``,
@@ -170,7 +174,10 @@ Service accounts → Add service account token, см.
 
 **Данные**
 
-* ``peresvet_data_get``, ``peresvet_data_set`` — чтение и запись данных тегов;
+* ``peresvet_data_get``, ``peresvet_data_set`` — чтение и запись данных тегов.
+  Запись — ``POST /v1/data/`` с телом ``{"data": [{"tagId", "data": [[x, y, q]]}]}``.
+  Ключа ``tags`` нет. ``x`` — время в микросекундах, ``y`` — значение,
+  ``q`` — качество (``0`` — хорошее);
 * ``peresvet_datafunc_get`` — агрегаты данных (``/v1/datafunc/``).
 
 **Методы** (см. :doc:`methods`)
