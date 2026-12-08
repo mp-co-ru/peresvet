@@ -20,6 +20,8 @@ from .payloads import (
     coerce_hierarchy_node,
     copy_payload,
     crud_query_to_params,
+    TagDataWrite,
+    data_set_body,
     datastorage_link_body,
     default_datastorage_id,
     extract_created_id,
@@ -160,6 +162,7 @@ async def config(_: Request) -> JSONResponse:
 async def peresvet_openapi() -> dict[str, Any]:
     """Fetch Peresvet OpenAPI schema (`/openapi.json`).
 
+    Запрос: GET /openapi.json без тела.
     Note: this endpoint may return 500 in some deployments; it is not required for CRUD tools.
     """
     return await _request("GET", "/openapi.json")
@@ -313,7 +316,8 @@ async def peresvet_objects_list(
 ) -> dict[str, Any]:
     """List objects from Peresvet hierarchy.
 
-    This wraps `GET /v1/objects/` with ordinary query params.
+    Запрос: GET /v1/objects/?base=<uuid|objects|prs>&scope=0|1|2&hierarchy=false&getParent=false&filter={"cn":["Имя"]}&attributes=cn
+    Тела нет. Значения атрибутов в ответе — списки строк.
 
     Key hierarchy concepts in Peresvet:
     - `base`: id (UUID) or DN of the *base node* where search starts. If omitted, search starts from root.
@@ -341,6 +345,7 @@ async def peresvet_objects_list(
 async def peresvet_objects_tree(*, base: str | None = None) -> dict[str, Any]:
     """Get objects as a tree (nested `children`).
 
+    Запрос: GET /v1/objects/?scope=2&hierarchy=true&getParent=true&base=<uuid|нет>
     Equivalent to `peresvet_objects_list(scope=2, hierarchy=True, get_parent=True)`.
     """
     return await peresvet_objects_list(base=base, scope=2, hierarchy=True, get_parent=True)
@@ -359,6 +364,7 @@ async def peresvet_object_create(
 ) -> dict[str, Any]:
     """Создать один объект. POST /v1/objects/.
 
+    Тело: {"parentId": "<uuid, нет — корень objects>", "attributes": {"cn": "Имя", "description": "...", "prsActive": true, "prsIndex": 0, "prsDefault": false}}
     Вложенные объекты этим вызовом не создаются: у каждого свой parent_id.
     Дерево любой глубины — один вызов peresvet_apply_hierarchy.
     Изменить поля — peresvet_node_update. Перенести поддерево — peresvet_node_move.
@@ -385,6 +391,7 @@ async def peresvet_object_create(
 async def peresvet_object_get_child_id(*, parent_id: str, cn: str) -> dict[str, Any]:
     """Get child object id by name under `parent_id` (scope=1).
 
+    Запрос: GET /v1/objects/?base=<parent uuid>&scope=1&filter={"cn":["<cn>"]}&attributes=cn
     Useful for building hierarchies: find parent's children by `cn` before creating.
     """
     found = await _find_child_by_cn("objects", parent_id=parent_id, cn=cn)
@@ -393,7 +400,10 @@ async def peresvet_object_get_child_id(*, parent_id: str, cn: str) -> dict[str, 
 
 @mcp.tool
 async def peresvet_tag_get_child_id(*, parent_id: str, cn: str) -> dict[str, Any]:
-    """Get child tag id by name under `parent_id` (scope=1)."""
+    """Get child tag id by name under `parent_id` (scope=1).
+
+    Запрос: GET /v1/tags/?base=<parent uuid>&scope=1&filter={"cn":["<cn>"]}&attributes=cn
+    """
     found = await _find_child_by_cn("tags", parent_id=parent_id, cn=cn)
     return {"ok": True, "status": 200, "url": "", "data": {"id": found}}
 
@@ -410,8 +420,8 @@ async def peresvet_tags_list(
 ) -> dict[str, Any]:
     """List tags from Peresvet hierarchy.
 
+    Запрос: GET /v1/tags/?base=<uuid|tags|prs>&scope=0|1|2&hierarchy=false&getParent=false&filter={"cn":["Имя"]}&attributes=cn&attributes=prsValueTypeCode
     Same query semantics as `peresvet_objects_list`, but for tags.
-    Wraps `GET /v1/tags/`.
     """
     params: list[tuple[str, str]] = [
         ("scope", str(scope)),
@@ -428,7 +438,10 @@ async def peresvet_tags_list(
 
 @mcp.tool
 async def peresvet_tags_tree(*, base: str | None = None) -> dict[str, Any]:
-    """Get tags as a tree (nested `children`)."""
+    """Get tags as a tree (nested `children`).
+
+    Запрос: GET /v1/tags/?scope=2&hierarchy=true&getParent=true
+    """
     return await peresvet_tags_list(base=base, scope=2, hierarchy=True, get_parent=True)
 
 
@@ -450,6 +463,10 @@ async def peresvet_tag_create(
     attrs: Annotated[dict[str, Any] | None, Field(description="Прочие атрибуты. Отклонение сюда не класть: есть max_line_dev.")] = None,
 ) -> dict[str, Any]:
     """Создать один тег. POST /v1/tags/. Без привязки к хранилищу история не пишется.
+
+    Тело: {"parentId": "<uuid объекта>", "attributes": {"cn": "Имя", "prsValueTypeCode": 1, "prsMeasureUnits": "rpm", "prsMaxLineDev": 0.1, "prsDefaultValue": null, "prsStep": false, "prsUpdate": true, "prsActive": true, "description": "..."}}
+    prsValueTypeCode: 0 целое, 1 вещественное, 2 строка, 3 дискретное, 4 json, 5 таблица, 6 видео.
+    Значимое отклонение — prsMaxLineDev, не prsDeviation.
 
     Тип — value_type_code: 0 целое, 1 вещественное, 2 строка, 3 дискретное, 4 json, 5 таблица, 6 видео.
     Единицы — measure_units (атрибут prsMeasureUnits), например rpm.
@@ -505,6 +522,9 @@ async def peresvet_apply_hierarchy(
     data_storage_id: Annotated[str | None, Field(description="UUID другого хранилища вместо хранилища по умолчанию.")] = None,
 ) -> dict[str, Any]:
     """Создать дерево объектов любой глубины и их теги одним вызовом.
+
+    Тело инструмента — список узлов, не один HTTP-запрос. Узел: {"cn", "description"?, "attrs"?, "tags": [{cn, value_type_code, measure_units, max_line_dev}], "children": [<тот же вид>]}.
+    Каждый объект уходит как POST /v1/objects/, каждый тег как POST /v1/tags/ с телом peresvet_tag_create. Привязка — один PUT /v1/dataStorages/ {"id", "linkedTags": [{"tagId"}]}.
 
     У каждого объекта свои children (вложенные объекты) и свои tags.
     Теги можно повесить на объект любого уровня. Пример:
@@ -714,6 +734,9 @@ async def peresvet_tags_link_datastorage(
 ) -> dict[str, Any]:
     """Link tags to one data storage in a single request.
 
+    Тело: PUT /v1/dataStorages/ {"id": "<uuid хранилища>", "linkedTags": [{"tagId": "<uuid тега>"}]}
+    Без data_storage_id id — хранилище с prsDefault=true. Уже привязанные теги в linkedTags не попадают.
+
     Creating a tag does not store history. Call this once with every tag id
     that must be stored. Omit `data_storage_id` to use the default storage
     (`prsDefault=true`).
@@ -750,6 +773,9 @@ async def peresvet_node_read(
     get_linked_alerts: Annotated[bool | None, Field(description="Для dataStorages: вернуть привязанные тревоги.")] = None,
 ) -> dict[str, Any]:
     """Прочитать узлы ветки. GET /v1/<entity>/.
+
+    Запрос: GET /v1/<entity>/?id=<uuid>&base=<uuid|objects|tags|prs>&scope=0|1|2&filter={"cn":["Имя"]}&attributes=cn&hierarchy=false&getParent=false&deref=true
+    Для dataStorages ещё getLinkedTags=true и getLinkedAlerts=true. Тела нет.
 
     Без параметров — прямые потомки корня этой ветки. Теги объектов так не видны:
     они лежат под объектами. Искать по всей модели: base=prs, scope=2.
@@ -800,6 +826,9 @@ async def peresvet_node_update(
     attrs: Annotated[dict[str, Any] | None, Field(description="Прочие атрибуты, которые нужно записать. Перенос узла — отдельная команда peresvet_node_move.")] = None,
 ) -> dict[str, Any]:
     """Изменить атрибуты узла. PUT /v1/<entity>/. Передаются только заданные поля.
+
+    Тело: {"id": "<uuid>", "attributes": {"cn": "...", "description": "...", "prsActive": true, "prsDefault": false, "prsIndex": 0, "prsEntityTypeCode": 0, "prsValueTypeCode": 1, "prsMeasureUnits": "rpm", "prsMaxLineDev": 0.1, "prsStep": false, "prsUpdate": true, "prsDefaultValue": null}}
+    Поля типа, единиц и prsMaxLineDev только у тега. parentId здесь нет: перенос — peresvet_node_move.
 
     Перенос к другому родителю здесь не делается: peresvet_node_move.
     Ответ платформы 202. prsActive меняется только у самого узла.
@@ -857,6 +886,9 @@ async def peresvet_node_move(
 ) -> dict[str, Any]:
     """Перенести узел вместе со всем поддеревом. PUT /v1/<entity>/ с id и parentId.
 
+    Тело: {"id": "<uuid узла>", "parentId": "<uuid нового родителя или короткое имя корня>"}
+    Атрибуты в это тело не входят.
+
     Объект уносит свои теги, тревоги и методы. Тег уносит тревоги и методы.
     Перенос внутрь собственной ветки платформа отклоняет.
     Атрибуты этим вызовом не меняются.
@@ -878,6 +910,10 @@ async def peresvet_node_copy(
     copy_linked_tags: Annotated[bool, Field(description="Только коннектор: копировать привязки тегов. У объекта и тега привязки к хранилищам сохраняются сами, привязки к коннекторам — нет.")] = False,
 ) -> dict[str, Any]:
     """Скопировать узел вместе со всеми потомками.
+
+    Тело objects/tags/alerts/methods: POST /v1/<entity>/copy {"sourceId": "<uuid>", "parentId": "<uuid|имя корня>", "attributes": {"cn": "имя копии"}}
+    Тело коннектора: POST /v1/connectors/ {"sourceId": "<uuid>", "copyLinkedTags": false, "attributes": {"cn": "..."}}
+    Отдельного /connectors/copy нет.
 
     Объекты, теги, тревоги, методы: POST /v1/<entity>/copy.
     Коннектор: POST /v1/connectors/ с sourceId.
@@ -921,7 +957,10 @@ async def peresvet_node_delete(
     entity: Annotated[CrudEntity, Field(description="Ветка узла: objects, tags, alerts, methods, connectors, schedules, dataStorages.")],
     node_id: Annotated[str | list[str], Field(description="UUID узла или список. Узел удаляется вместе со всеми потомками: объект уносит теги, тревоги и методы.")],
 ) -> dict[str, Any]:
-    """Удалить узел и всё его поддерево. DELETE /v1/<entity>/. Ответ платформы 202."""
+    """Удалить узел и всё его поддерево. DELETE /v1/<entity>/. Ответ платформы 202.
+
+    Тело: {"id": ["<uuid>", "<uuid>"]}
+    """
     return await _request("DELETE", f"/v1/{entity}/", json_body=node_delete_body(node_id))
 
 
@@ -929,6 +968,7 @@ async def peresvet_node_delete(
 async def peresvet_crud_read(entity: CrudEntity, query: dict[str, Any] | None = None) -> dict[str, Any]:
     """Низкоуровневое чтение GET /v1/<entity>/.
 
+    Запрос: query — те же ключи, что у peresvet_node_read: id, base, scope, filter, attributes, hierarchy, getParent, deref, getLinkedTags, getLinkedAlerts.
     Предпочтительна peresvet_node_read: там расписаны scope, filter и атрибуты.
     Если query не передан, уходит пустой фильтр.
     """
@@ -940,6 +980,10 @@ async def peresvet_crud_read(entity: CrudEntity, query: dict[str, Any] | None = 
 @mcp.tool
 async def peresvet_crud_create(entity: CrudEntity, payload: dict[str, Any]) -> dict[str, Any]:
     """Низкоуровневое создание POST /v1/<entity>/.
+
+    Тело: {"parentId": "<uuid|нет>", "attributes": {"cn": "...", ...}, "folder": false}
+    Для тега в attributes ещё prsValueTypeCode, prsMeasureUnits, prsMaxLineDev. Для тревоги prsJsonConfigString: {"value", "high", "autoAck"}.
+    Не выдумывайте ключи: неизвестные поля платформа отбрасывает. Обычное создание — типизированные инструменты.
 
     Для объектов и тегов используйте peresvet_object_create, peresvet_tag_create
     или peresvet_apply_hierarchy. Значимое отклонение — поле max_line_dev
@@ -954,6 +998,10 @@ async def peresvet_crud_create(entity: CrudEntity, payload: dict[str, Any]) -> d
 async def peresvet_crud_update(entity: CrudEntity, payload: dict[str, Any]) -> dict[str, Any]:
     """Низкоуровневое изменение PUT /v1/<entity>/.
 
+    Тело: {"id": "<uuid>", "attributes": {только меняемые поля}, "parentId": "<новый родитель, если перенос>"}
+    Для dataStorages привязка тегов: "linkedTags": [{"tagId": "<uuid>"}], снятие: "unlinkTags": ["<uuid>"].
+    Для connectors то же linkedTags/unlinkTags, у привязки attributes.prsJsonConfigString.
+
     Обычное изменение полей — peresvet_node_update.
     Перенос поддерева — peresvet_node_move: в теле id и parentId.
     """
@@ -962,7 +1010,10 @@ async def peresvet_crud_update(entity: CrudEntity, payload: dict[str, Any]) -> d
 
 @mcp.tool
 async def peresvet_crud_delete(entity: CrudEntity, payload: dict[str, Any]) -> dict[str, Any]:
-    """Низкоуровневое удаление DELETE /v1/<entity>/. Обычное удаление — peresvet_node_delete."""
+    """Низкоуровневое удаление DELETE /v1/<entity>/. Обычное удаление — peresvet_node_delete.
+
+    Тело: {"id": "<uuid>"} или {"id": ["<uuid>", "<uuid>"]}
+    """
     return await _request("DELETE", f"/v1/{entity}/", json_body=payload)
 
 
@@ -982,6 +1033,7 @@ async def peresvet_method_create(
 ) -> dict[str, Any]:
     """Create a Peresvet method under a tag, an alert, or the method catalog.
 
+    Тело: POST /v1/methods/ {"parentId": "<uuid тега, тревоги или папки каталога>", "attributes": {"cn": "...", "prsMethodAddress": "pkg.fn", "prsEntityTypeCode": 0, "description": "...", "prsCatalogMethodId": "<uuid|нет>"}, "initiatedBy": ["<uuid>"], "alertEvents": {"<alert uuid>": ["alarm_on", "alarm_off", "alarm_acked"]}, "catalogMethodId": "<uuid|нет>", "parameters": [{"attributes": {"cn": "p", "prsIndex": 0, "prsJsonConfigString": {"routingKey": "...", "message": {}}}}]}
     Wraps `POST /v1/methods/`.
 
     - `entity_type_code=0`: calculated method. Initiators are tags, schedules and alerts.
@@ -1050,6 +1102,8 @@ async def peresvet_virtual_method_create(
 ) -> dict[str, Any]:
     """Create a virtual method (`prsEntityTypeCode=1`) for a tag.
 
+    Тело: то же, что peresvet_method_create, с attributes.prsEntityTypeCode=1 и parentId=tag_id. initiatedBy нет.
+
     The method is executed when `peresvet_data_get` reads `tag_id`. Its return
     value becomes the tag value at the request `finish` timestamp.
 
@@ -1080,6 +1134,8 @@ async def peresvet_write_method_create(
 ) -> dict[str, Any]:
     """Create a write method (`prsEntityTypeCode=2`) for a tag.
 
+    Тело: POST /v1/methods/ как у peresvet_method_create, prsEntityTypeCode=2, parentId=tag_id.
+
     `peresvet_data_set` publishes `prsTag.app.data_set.<tag_id>` and waits.
     This method receives the written points as the last argument and replies
     with empty success. A storage link on the same tag answers too; the
@@ -1109,6 +1165,8 @@ async def peresvet_read_action_create(
 ) -> dict[str, Any]:
     """Create an action-on-read method (`prsEntityTypeCode=3`) for a tag.
 
+    Тело: POST /v1/methods/ как у peresvet_method_create, prsEntityTypeCode=3, parentId=tag_id. Ответа метод не публикует.
+
     The method runs on every `peresvet_data_get` of `tag_id` and publishes no
     reply. The value still comes from storage or from a read method (code `1`).
     """
@@ -1136,6 +1194,8 @@ async def peresvet_write_action_create(
 ) -> dict[str, Any]:
     """Create an action-on-write method (`prsEntityTypeCode=4`) for a tag.
 
+    Тело: POST /v1/methods/ как у peresvet_method_create, prsEntityTypeCode=4, parentId=tag_id. Ответа метод не публикует.
+
     The method runs on every `peresvet_data_set` of `tag_id`, receives the
     written points as the last argument and publishes no reply. A storage link
     or a write method (code `2`) still provides the reply. Storage together
@@ -1162,6 +1222,8 @@ async def peresvet_method_copy(
 ) -> dict[str, Any]:
     """Скопировать метод к другому тегу или тревоге. POST /v1/methods/copy.
 
+    Тело: {"sourceId": "<uuid>", "parentId": "<uuid тега или тревоги>", "attributes": {"cn": "имя копии"}}
+
     Общая команда — peresvet_node_copy. cn — имя копии.
     """
     return await _request(
@@ -1180,6 +1242,8 @@ async def peresvet_method_folder_create(
     attrs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a folder in the shared method catalog.
+
+    Тело: POST /v1/methods/ {"folder": true, "parentId": "<uuid папки|нет — корень methods>", "attributes": {"cn": "...", "description": "..."}}
 
     `POST /v1/methods/` with `"folder": true`, the same flag as the other entities.
 
@@ -1207,6 +1271,8 @@ async def peresvet_method_folders_list(
     filter: dict[str, list[Any]] | None = None,
 ) -> dict[str, Any]:
     """List method-catalog folders (`prsFolder`).
+
+    Запрос: GET /v1/methods/?base=<uuid|methods>&scope=0|1|2&filter={"objectClass":["prsFolder"], "cn": ["имя"]}
 
     `GET /v1/methods/` with `objectClass=prsFolder`.
 
@@ -1242,6 +1308,8 @@ async def peresvet_method_folder_update(
 ) -> dict[str, Any]:
     """Update a method-catalog folder.
 
+    Тело: PUT /v1/methods/ {"id": "<uuid папки>", "parentId": "<новый родитель|нет>", "attributes": {"cn": "...", "description": "..."}}
+
     `PUT /v1/methods/` with the folder id.
     """
     return await _request(
@@ -1260,6 +1328,8 @@ async def peresvet_method_folder_update(
 @mcp.tool
 async def peresvet_method_folder_delete(*, folder_id: str | list[str]) -> dict[str, Any]:
     """Delete method-catalog folders and their nested methods.
+
+    Тело: DELETE /v1/methods/ {"id": ["<uuid папки>"]}
 
     `DELETE /v1/methods/` with the folder id. Returns 409 when a nested catalog
     method is still referenced by a tag or alert instance.
@@ -1280,6 +1350,8 @@ async def peresvet_folder_create(
     attrs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a user folder (`prsFolder`) with the entity create flag.
+
+    Тело: POST /v1/<objects|tags|connectors|schedules|dataStorages>/ {"folder": true, "parentId": "<uuid|нет для корня ветки>", "attributes": {"cn": "...", "description": "..."}}
 
     `POST /v1/<branch>/` and `"folder": true`. A method-catalog folder uses
     the same flag on `POST /v1/methods/`.
@@ -1312,6 +1384,8 @@ async def peresvet_folders_list(
     get_parent: bool = False,
 ) -> dict[str, Any]:
     """List user folders (`prsFolder` only) through the branch entity API.
+
+    Запрос: GET /v1/<ветка>/?base=<uuid|имя корня>&scope=0|1|2&getParent=false&filter={"objectClass":["prsFolder"]}
 
     `GET /v1/<branch>/` with `objectClass=prsFolder`.
 
@@ -1352,6 +1426,8 @@ async def peresvet_folder_update(
 ) -> dict[str, Any]:
     """Rename or move a user folder.
 
+    Тело: PUT /v1/objects/ {"id": "<uuid папки>", "parentId": "<новый родитель|нет>", "attributes": {"cn": "...", "description": "..."}}
+
     `PUT /v1/objects/` by default. The objects service accepts a folder only
     in the objects branch; pass a folder of another branch through that
     branch's update (`PUT /v1/tags/` and the others) with the folder id.
@@ -1374,6 +1450,8 @@ async def peresvet_folder_update(
 async def peresvet_folder_delete(*, folder_id: str | list[str]) -> dict[str, Any]:
     """Delete a user folder after deleting nested entities.
 
+    Тело: DELETE /v1/objects/ {"id": ["<uuid папки>"]}
+
     `DELETE /v1/objects/` for a folder in the objects branch. Nested tags,
     objects and other entities are deleted through their own APIs, so
     `deleted` events still fire.
@@ -1393,6 +1471,8 @@ async def peresvet_method_description_import(
     probe: bool = False,
 ) -> dict[str, Any]:
     """Import catalog folders and methods from a YAML description.
+
+    Тело: POST /v1/methods/description {"yaml": "<текст>", "probe": false, "parentId": "<uuid папки|нет для корня methods>"}
 
     Wraps `POST /v1/methods/description`.
 
@@ -1425,6 +1505,8 @@ async def peresvet_object_copy(
 ) -> dict[str, Any]:
     """Скопировать объект со всем поддеревом. POST /v1/objects/copy.
 
+    Тело: {"sourceId": "<uuid>", "parentId": "<uuid|имя корня>", "attributes": {"cn": "имя копии"}}
+
     Общая команда — peresvet_node_copy. cn — имя копии.
     Ссылки внутри копии переписываются на новые узлы. Привязки к хранилищам
     сохраняются, привязки к коннекторам — нет.
@@ -1446,6 +1528,8 @@ async def peresvet_tag_copy(
 ) -> dict[str, Any]:
     """Скопировать тег вместе с тревогами и методами. POST /v1/tags/copy.
 
+    Тело: {"sourceId": "<uuid>", "parentId": "<uuid объекта или папки>", "attributes": {"cn": "имя копии"}}
+
     Общая команда — peresvet_node_copy. cn — имя копии.
     """
     return await _request(
@@ -1464,6 +1548,8 @@ async def peresvet_alert_copy(
     attributes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Скопировать тревогу на другой тег. POST /v1/alerts/copy.
+
+    Тело: {"sourceId": "<uuid>", "parentId": "<uuid тега>", "attributes": {"cn": "имя копии"}}
 
     Общая команда — peresvet_node_copy. cn — имя копии.
     """
@@ -1486,6 +1572,8 @@ async def peresvet_alert_create(
     attrs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create an alert under a tag.
+
+    Тело: POST /v1/alerts/ {"parentId": "<uuid тега>", "attributes": {"cn": "...", "description": "...", "prsJsonConfigString": {"value": 10, "high": true, "autoAck": true}}}
 
     Wraps `POST /v1/alerts/`.
 
@@ -1522,6 +1610,9 @@ async def peresvet_alarms_get(
     count: int | None = None,
 ) -> dict[str, Any]:
     """Read alarms.
+
+    Запрос: GET /v1/alarms/?parentId=<uuid>&alertId=<uuid>&getChildren=false&fired=true&start=<мкс|ISO>&finish=<мкс|ISO>&count=<n>&format=false
+    Тела нет. parentId — объект, тег, тревога или их список.
 
     Wraps `GET /v1/alarms/`. `parent_id` is an object, a tag, an alert,
     or a list of those. `alert_id` is the same as one alert `parent_id`.
@@ -1566,6 +1657,8 @@ async def peresvet_alarms_get(
 async def peresvet_alarm_ack(*, alarm_id: str, x: int | str | None = None) -> dict[str, Any]:
     """Acknowledge an alarm.
 
+    Тело: PUT /v1/alarms/ {"id": "<uuid эпизода>", "x": "<микросекунды или ISO8601, нет — сейчас>"}
+
     Wraps `PUT /v1/alarms/`. `x` is the ack timestamp (ISO8601 or microseconds);
     omit it to use the platform current time.
     """
@@ -1586,6 +1679,8 @@ async def peresvet_connector_create(
     attrs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a connector, optionally with tag links.
+
+    Тело: POST /v1/connectors/ {"parentId": "<uuid|нет>", "attributes": {"cn": "...", "description": "...", "prsJsonConfigString": {}}, "linkedTags": [{"tagId": "<uuid>", "attributes": {"prsJsonConfigString": {"source": {}, "maxDev": 0, "JSONata": "", "frequency": 0}}}]}
 
     Wraps `POST /v1/connectors/`.
 
@@ -1620,6 +1715,8 @@ async def peresvet_connector_update(
 ) -> dict[str, Any]:
     """Update a connector and its tag links.
 
+    Тело: PUT /v1/connectors/ {"id": "<uuid>", "attributes": {"cn": "...", "prsJsonConfigString": {}}, "linkedTags": [{"tagId": "<uuid>", "attributes": {"prsJsonConfigString": {}}}], "unlinkTags": ["<uuid>"]}
+
     Wraps `PUT /v1/connectors/`. Use `unlink_tags` to detach tags.
     """
     return await _request(
@@ -1647,6 +1744,8 @@ async def peresvet_connector_copy(
 ) -> dict[str, Any]:
     """Скопировать коннектор. POST /v1/connectors/ с sourceId.
 
+    Тело: {"sourceId": "<uuid>", "copyLinkedTags": false, "attributes": {"cn": "имя копии"}}
+
     Общая команда — peresvet_node_copy. Отдельного адреса /copy у коннектора нет.
     copy_linked_tags=true копирует привязки тегов.
     """
@@ -1666,6 +1765,8 @@ async def peresvet_connector_copy(
 async def peresvet_connector_command(*, connector_id: str, command: dict[str, Any]) -> dict[str, Any]:
     """Send a remote command to a connector over MQTT.
 
+    Тело: POST /v1/connectors_app/ {"id": "<uuid коннектора>", "command": {"lines": ["команда"], "timeoutSec": 30, "maxOutputBytes": 100000, "logToPlatform": false}}
+
     Wraps `POST /v1/connectors_app/`.
 
     Typical `command` keys:
@@ -1684,6 +1785,8 @@ async def peresvet_connector_command(*, connector_id: str, command: dict[str, An
 async def peresvet_connector_link_status(*, connector_id: str) -> dict[str, Any]:
     """MQTT link status of a connector (`mqttConnected`).
 
+    Запрос: GET /v1/connectors_app/link_status?id=<uuid>
+
     Wraps `GET /v1/connectors_app/link_status`.
     """
     return await _request(
@@ -1696,6 +1799,8 @@ async def peresvet_connector_link_status(*, connector_id: str) -> dict[str, Any]
 @mcp.tool
 async def peresvet_connector_log_tail(*, connector_id: str) -> dict[str, Any]:
     """Recent connector log lines received over MQTT.
+
+    Запрос: GET /v1/connectors_app/log_tail?id=<uuid>
 
     Wraps `GET /v1/connectors_app/log_tail`.
     """
@@ -1710,6 +1815,8 @@ async def peresvet_connector_log_tail(*, connector_id: str) -> dict[str, Any]:
 async def peresvet_connector_command_output_tail(*, connector_id: str) -> dict[str, Any]:
     """Recent remote command output (`prsConnector.command_output`).
 
+    Запрос: GET /v1/connectors_app/command_output_tail?id=<uuid>
+
     Wraps `GET /v1/connectors_app/command_output_tail`.
     """
     return await _request(
@@ -1722,6 +1829,8 @@ async def peresvet_connector_command_output_tail(*, connector_id: str) -> dict[s
 @mcp.tool
 async def peresvet_connector_services() -> dict[str, Any]:
     """List platform services registered in RabbitMQ as consume queues.
+
+    Запрос: GET /v1/connectors_app/services без параметров и без тела.
 
     Wraps `GET /v1/connectors_app/services`.
     Use the returned names with `peresvet_connector_service_log_tail`.
@@ -1737,6 +1846,8 @@ async def peresvet_connector_service_log_tail(
     clear: bool = False,
 ) -> dict[str, Any]:
     """Read the in-memory platform log filtered by service name.
+
+    Запрос: GET /v1/connectors_app/service_log_tail?service=<имя>&service=<имя>&limit=400&clear=false
 
     Wraps `GET /v1/connectors_app/service_log_tail`.
 
@@ -1754,6 +1865,8 @@ async def peresvet_connector_service_log_tail(
 @mcp.tool
 async def peresvet_connector_service_log_clear(*, services: list[str] | None = None) -> dict[str, Any]:
     """Clear the in-memory platform log buffer for the given services.
+
+    Запрос: DELETE /v1/connectors_app/service_log_tail?service=<имя> без тела.
 
     Wraps `DELETE /v1/connectors_app/service_log_tail`.
     """
@@ -1777,6 +1890,9 @@ async def peresvet_schedule_create(
     attrs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a schedule.
+
+    Тело: POST /v1/schedules/ {"parentId": "<uuid|нет>", "attributes": {"cn": "...", "description": "...", "prsJsonConfigString": {"interval_type": "hours", "interval_value": 1, "start": "<ISO8601>", "end": "<ISO8601>"}}}
+    interval_type: seconds, minutes, hours, days.
 
     Wraps `POST /v1/schedules/`.
 
@@ -1802,6 +1918,9 @@ async def peresvet_schedule_create(
 @mcp.tool
 async def peresvet_data_get(query: dict[str, Any] | None = None) -> dict[str, Any]:
     """Read tag data via GET `/v1/data/` using normal query params.
+
+    Запрос: GET /v1/data/?tagId=<uuid>&start=<мкс|ISO>&finish=<мкс|ISO>&count=<n>&maxCount=<n>&timeStep=<мкс>&format=false&actual=false&value=<фильтр>&operation=<cn>&params=<json>
+    Ответ — точки [x, y, q]: x время в микросекундах, y значение, q качество (0 — хорошее). Тела у GET нет.
 
     If `query` is omitted, an empty filter `{}` is used.
 
@@ -1848,6 +1967,10 @@ async def peresvet_ptz(
 ) -> dict[str, Any]:
     """Control the camera bound to a video-stream tag.
 
+    Запрос status: GET /v1/ptz/?tagId=<uuid>&action=status
+    Тело остальных действий: POST /v1/ptz/ {"tagId": "<uuid>", "action": "move|step|pulse|stop|home|preset|image|image_set", "pan": 0, "tilt": 0, "zoom": 0, "token": "<preset>", "brightness": 0}
+    Поля image при image_set пишутся в корень тела, не в объект image.
+
     `tag_id` is the tag with `prsValueTypeCode=6`.
     `action=status` uses `GET /v1/ptz/`. Every other action uses `POST /v1/ptz/`.
 
@@ -1888,6 +2011,8 @@ if ENABLE_V2:
     async def peresvet_datastorages_v2_read(query: dict[str, Any] | None = None) -> dict[str, Any]:
         """Read dataStorages via `/v2/dataStorages/` (operations support).
 
+        Запрос: GET /v2/dataStorages/?id=<uuid>&base=<uuid>&scope=0|1|2&getLinkedTags=true&getLinkedAlerts=true&attributes=cn
+
         Use `getLinkedTags=true` to include tag links (with child `operations`
         for integrational links). Use `getLinkedAlerts=true` to include linked alerts.
         """
@@ -1898,6 +2023,8 @@ if ENABLE_V2:
     @mcp.tool
     async def peresvet_datastorages_v2_create(payload: dict[str, Any]) -> dict[str, Any]:
         """Create dataStorage via POST `/v2/dataStorages/`.
+
+        Тело: {"parentId": "<uuid|нет>", "attributes": {"cn": "...", "prsEntityTypeCode": 2, "prsJsonConfigString": {"dsn": "postgresql://..."}}, "linkedTags": [{"tagId": "<uuid>", "attributes": {}, "operations": [{"attributes": {"cn": "select", "prsEntityTypeCode": 0, "prsJsonConfigString": {"query": "select 1"}}, "parameters": [{"attributes": {"cn": "start", "prsJsonConfigString": {"JSONata": "$.start"}}}]}]}]}
 
         Notes for integrational relational storage (`prsEntityTypeCode=2`):
         - Operations are passed as child nodes of tag link:
@@ -1920,6 +2047,8 @@ if ENABLE_V2:
         attrs: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Create an integrational relational dataStorage (`prsEntityTypeCode=2`).
+
+        Тело: POST /v2/dataStorages/ как у peresvet_datastorages_v2_create. prsEntityTypeCode всегда 2, dsn лежит в prsJsonConfigString.dsn.
 
         Wraps `POST /v2/dataStorages/`.
 
@@ -1956,6 +2085,8 @@ if ENABLE_V2:
     async def peresvet_datastorages_v2_update(payload: dict[str, Any]) -> dict[str, Any]:
         """Update dataStorage via PUT `/v2/dataStorages/`.
 
+        Тело: {"id": "<uuid>", "attributes": {"cn": "...", "prsJsonConfigString": {"dsn": "..."}}, "linkedTags": [{"tagId": "<uuid>", "operations": [...]}], "unlinkTags": ["<uuid>"]}
+
         For integrational relational setup use:
         - `linkedTags` to attach/update tag link configuration and child `operations`;
         - `unlinkTags` to detach tags.
@@ -1974,6 +2105,8 @@ if ENABLE_V2:
         attrs: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Update an integrational relational dataStorage and its tag operations.
+
+        Тело: PUT /v2/dataStorages/ {"id": "<uuid>", "attributes": {"cn": "...", "prsJsonConfigString": {"dsn": "..."}}, "linkedTags": [...], "unlinkTags": ["<uuid>"]}
 
         Wraps `PUT /v2/dataStorages/`. Passing `linked_tags` replaces operations
         for the specified tag links according to the v2 backend contract.
@@ -2016,6 +2149,8 @@ if ENABLE_V2:
     ) -> dict[str, Any]:
         """Replace GET/SET operations for one integrational tag link.
 
+        Тело: PUT /v2/dataStorages/ {"id": "<uuid хранилища>", "linkedTags": [{"tagId": "<uuid>", "attributes": {}, "operations": [{"attributes": {"cn": "select", "prsEntityTypeCode": 0, "prsJsonConfigString": {"query": "select 1"}}, "parameters": [{"attributes": {"cn": "start", "prsJsonConfigString": {"JSONata": "$.start"}}}]}]}]}
+
         `operations` accepts compact operation objects:
         `{"cn": "select", "prsEntityTypeCode": 0, "query": "...", "parameters": [{"cn": "start", "config": {"JSONata": "$.start"}}]}`.
         """
@@ -2032,7 +2167,10 @@ if ENABLE_V2:
 
     @mcp.tool
     async def peresvet_datastorages_v2_delete(*, datastorage_id: str | list[str]) -> dict[str, Any]:
-        """Delete one or more dataStorages via DELETE `/v2/dataStorages/`."""
+        """Delete one or more dataStorages via DELETE `/v2/dataStorages/`.
+
+        Тело: {"id": "<uuid>"} или {"id": ["<uuid>"]}
+        """
         return await _request(
             "DELETE",
             "/v2/dataStorages/",
@@ -2041,26 +2179,48 @@ if ENABLE_V2:
 
 
 @mcp.tool
-async def peresvet_data_set(payload: dict[str, Any]) -> dict[str, Any]:
-    """Write tag data via POST `/v1/data/`.
+async def peresvet_data_set(
+    data: Annotated[
+        list[TagDataWrite],
+        Field(
+            description=(
+                "Записи тегов. Тело POST /v1/data/ — {\"data\": [{\"tagId\", \"data\"}]}, "
+                "не {\"tags\": ...}. Точка — [x, y, q]: x время в микросекундах, y значение, "
+                "q качество (0 — хорошее)."
+            ),
+        ),
+    ],
+) -> dict[str, Any]:
+    """Записать значения тегов. POST /v1/data/.
 
-    The tags service publishes `prsTag.app.data_set.<tag>` and waits for one reply.
-    A write method (`prsEntityTypeCode=2`) answers with empty success. A storage
-    link answers too, and the platform keeps the first reply. An action-on-write
-    method (`prsEntityTypeCode=4`) runs on the same message and publishes no reply.
+    Тело запроса только такое:
 
-    Data points must be arrays in the order: `[x, y, q]` (or shorter forms `[y]`, `[x, y]`).
+    {"data": [{"tagId": "<uuid>", "data": [[1733570000000000, 123.0, 0]]}]}
 
-    For integrational tabular tags:
-    - `data[i].operation` = operation `cn` (optional; same default rules as GET)
-    - SQL values in optional `data[i].params.*`
+    Ключ верхнего уровня — data. Ключа tags нет: с ним платформа отвечает 422.
+    Точка — [x, y, q]: x время (микросекунды Unix или ISO8601), y значение,
+    q код качества. q=0 или точка [x, y] — хорошее значение. Число 1 хорошим
+    качеством не является. Короткая точка [y] пишет значение на текущий момент.
+    Первый элемент — время, не значение.
+
+    Платформа публикует prsTag.app.data_set.<tag> и ждёт один ответ.
+    Метод записи (тип 2) и привязка к хранилищу отвечают на одно сообщение,
+    сохраняется первый ответ. Действие при записи (тип 4) выполняется и не отвечает.
+    operation и params нужны только интеграционному тегу.
     """
-    return await _request("POST", "/v1/data/", json_body=payload)
+    try:
+        body = data_set_body(data)
+    except ValidationError as ex:
+        return {"ok": False, "status": 422, "url": "", "data": {"error": str(ex)}}
+    return await _request("POST", "/v1/data/", json_body=body)
 
 
 @mcp.tool
 async def peresvet_datafunc_get(query: dict[str, Any] | None = None) -> dict[str, Any]:
     """Aggregated tag data via GET `/v1/datafunc/`.
+
+    Запрос: GET /v1/datafunc/?tagId=<uuid>&start=<мкс|ISO>&finish=<мкс|ISO>&timeStep=<мкс>&format=false
+    Те же ключи, что у peresvet_data_get. Тела нет.
 
     Query keys match `peresvet_data_get` (`tagId`, `start`, `finish`, `timeStep`,
     `format`, extra client keys for virtual methods). Use this instead of

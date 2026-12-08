@@ -243,6 +243,27 @@ def test_tag_deviation_is_prs_max_line_dev_and_storage_link_skips_existing():
     }
 
 
+def test_data_set_body_uses_data_key_and_xyq_order():
+    from src.mcp_server.payloads import TagDataWrite, data_set_body
+
+    body = data_set_body([
+        {
+            "tagId": "01b41fe4-85b6-1041-9931-e5ebec3c50d5",
+            "data": [[1733570000000000, 123.0, 0]],
+        }
+    ])
+    assert body == {
+        "data": [{
+            "tagId": "01b41fe4-85b6-1041-9931-e5ebec3c50d5",
+            "data": [[1733570000000000, 123.0, 0]],
+        }]
+    }
+    assert "tags" not in body
+    point = TagDataWrite.model_json_schema()["properties"]["data"]["description"]
+    assert "x — время" in point
+    assert "Первый элемент — время" in point
+
+
 def test_hierarchy_schema_names_deviation_and_node_commands():
     from src.mcp_server.payloads import (
         HierarchyTag,
