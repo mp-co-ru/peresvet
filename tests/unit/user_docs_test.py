@@ -55,11 +55,26 @@ def test_video_docs_describe_webrtc_live_stream():
     assert not live_img.search(api)
 
 
+PUBLIC_REGISTRY_MIRROR = "https://registry.matchpoint-consulting.ru/v2/_catalog"
+OLD_REGISTRY_MIRROR = "https://mpcperesvet.matchpoint-consulting.ru/dist/images"
+
+
 def test_installation_mirror_needs_scheme_and_no_daemon_json():
     installation = _text("installation.rst")
     assert "insecure-registries" not in installation
     assert "PRS_REGISTRY_MIRROR=http://127.0.0.1:5000" in installation
     assert "--mirror mirror.example.com:5000" not in installation
+    assert f"PRS_REGISTRY_MIRROR={PUBLIC_REGISTRY_MIRROR}" in installation
+    assert OLD_REGISTRY_MIRROR not in installation
+
+
+def test_public_registry_mirror_is_the_default():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    launcher = (ROOT / "run_one_app.sh").read_text(encoding="utf-8")
+    for text in (readme, example, launcher):
+        assert PUBLIC_REGISTRY_MIRROR in text
+        assert OLD_REGISTRY_MIRROR not in text
 
 
 def test_mcp_page_lists_every_tool():
