@@ -118,7 +118,7 @@ require_registry_mirror_scheme() {
 PRS_REGISTRY_MIRROR must include a scheme: http:// or https://
 
 Examples:
-  PRS_REGISTRY_MIRROR=https://mpcperesvet.matchpoint-consulting.ru/dist/images
+  PRS_REGISTRY_MIRROR=https://registry.matchpoint-consulting.ru/v2/_catalog
   PRS_REGISTRY_MIRROR=http://127.0.0.1:5000
 EOF
         exit 1
