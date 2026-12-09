@@ -25,5 +25,6 @@ def test_base_course_is_not_published_inside_the_manual():
     assert "html_extra_path" not in conf
     assert not (ROOT / "docs/source/_extra").exists()
     assert "course/index.html" not in index
-    for text in (index, readme, configurator, grafana):
+    for text in (index, configurator, grafana):
         assert COURSE_REPO in text
+    assert COURSE_REPO not in readme

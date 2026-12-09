@@ -50,7 +50,6 @@ def test_optional_routes_are_included_and_mounted():
 
 def test_docs_describe_both_optional_launch_procedures():
     installation = _text("docs/source/installation.rst")
-    readme = _text("README.md")
     mcp = _text("docs/source/mcp.rst")
     assert ".. _optional-own-port:" in installation
     assert ".. _optional-via-nginx:" in installation
@@ -61,7 +60,6 @@ def test_docs_describe_both_optional_launch_procedures():
     assert "config/nginx/optional/<сервис>.conf" in installation
     assert "prs-methods-video" in installation
     assert "peresvet-product-*.tar.gz" in installation
-    assert "https://<хост>/mcp/peresvet" in readme
     assert "https://<хост>/mcp/peresvet" in mcp
     assert "https://<хост>/mcp/grafana/health" in mcp
     assert "https://<хост>/mcp/grafana/health" in installation
